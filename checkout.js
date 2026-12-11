@@ -3,8 +3,9 @@
    Reads the saved bag, runs the Region -> Province -> City ->
    Barangay dropdowns, works out shipping, takes a (pretend)
    payment and "places" the order.
-   Nothing is sent anywhere — payment is simulated, and placing an
-   order just shows a confirmation and empties the bag.
+   Payment is simulated. Once it works, the order goes to the shop's
+   server (placeOrderOnServer in account.js), which saves it, takes
+   the stock, spends any store credit and empties the bag.
    ============================================================= */
 
 const form = document.getElementById('checkout-form');
@@ -92,6 +93,7 @@ function renderSummary() {
 // Store credit from accepted trade-ins (account.js). It covers as much of
 // the order as it can; the rest is paid the usual way.
 const creditChoice = document.getElementById('credit-choice');
+const paymentFieldset = document.getElementById('payment-fieldset');
 const useCredit = document.getElementById('use-credit');
 
 function creditAvailable() {
@@ -129,6 +131,14 @@ function renderTotals() {
     document.getElementById('sum-subtotal').textContent = money(subtotal());
     document.getElementById('sum-shipping').textContent = ship === null ? 'Select a region' : money(ship);
     document.getElementById('sum-total').textContent = money(subtotal() + (ship || 0) - credit);
+
+    // Credit covering everything leaves nothing to pay: switch the payment
+    // choices off (a disabled fieldset is also left out of validation, so
+    // an empty card form can't block the order)
+    const coveredByCredit = bag.length > 0 && ship !== null && subtotal() + ship - credit === 0;
+    paymentFieldset.disabled = coveredByCredit;
+    paymentFieldset.classList.toggle('is-covered', coveredByCredit);
+    document.getElementById('payment-covered').hidden = !coveredByCredit;
 
     creditChoice.hidden = creditAvailable() === 0 || bag.length === 0;
     document.getElementById('credit-available').textContent = money(creditAvailable());
@@ -254,7 +264,10 @@ function askWalletApproval(wallet, amount) {
         }
         const onApprove = () => finish(true);
         const onCancel = () => finish(false);
-        const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+        const onKey = (e) => {
+            if (e.key === 'Escape') finish(false);
+            keepFocusIn(walletBackdrop, e);
+        };
 
         walletApprove.addEventListener('click', onApprove);
         walletCancel.addEventListener('click', onCancel);
@@ -292,7 +305,6 @@ async function prefillFromAccount() {
 
     // A new account has no address until its first order
     if (account.address && !regionSelect.value) {
-        fillIfEmpty('postal', account.address.postal);
         fillIfEmpty('street', account.address.street);
         fillIfEmpty('landmark', account.address.landmark);
         await setAddress(account.address);
@@ -374,25 +386,28 @@ form.addEventListener('submit', async (e) => {
     const method = total === 0 ? 'credit' : data.get('payment');
     const cardDigits = (data.get('card-number') || '').replace(/\D/g, '');
 
-    // Lock the button while we wait — a second click mustn't pay twice
+    // Everything the order needs, read now — the wallet and card steps wait,
+    // and the order must match what was shown when they pressed the button
+    const region = selectedRegion();
+    const shipping = shippingCost();
+    const account = currentAccount();
+
+    // Lock the button and the form while we wait: a second click mustn't pay
+    // twice, and a changed region or credit box mustn't change the order
     processing = true;
     placeOrder.disabled = true;
     placeOrder.classList.add('is-processing');
     placeOrder.textContent = 'Processing…';
+    form.inert = true;
+    useCredit.disabled = true;
 
     try {
         let receipt = null;
         if (WALLETS[method]) await askWalletApproval(WALLETS[method], total);
         if (method !== 'cod' && method !== 'credit') receipt = await fakeCharge({ method, cardDigits });
 
-        // Paid (or paying on delivery): the order goes through
-        const orderNo = `VND-${Date.now().toString(36).toUpperCase().slice(-6)}`;
-        const region = selectedRegion();
-
-        document.getElementById('confirm-text').textContent =
-            `Thanks, ${data.get('first-name').trim()}! Order ${orderNo} — ` +
-            `${paymentLine(method, total, receipt, cardDigits)}. We'll text ${data.get('phone')} when it ships.`;
-
+        // Paid (or paying on delivery): the order goes to the server, which
+        // checks the crate against the shop once more and does the rest
         const addressLine = [
             data.get('street'),
             `Brgy. ${data.get('barangay')}`,
@@ -401,20 +416,12 @@ form.addEventListener('submit', async (e) => {
             region.name,
             data.get('postal')
         ].join(', ');
-        document.getElementById('confirm-address').textContent = addressLine;
-
-        // Keep a copy under the signed-in account for My orders (guests: not saved).
-        // Must happen before the bag is emptied below.
         const speed = data.get('speed');
-        const saved = saveOrder({
-            id: orderNo,
-            placedAt: new Date().toISOString(),
-            // productTitle + format say exactly which record, for reviews
+        const { id: orderNo, saved } = placeOrderOnServer({
+            // productTitle + format say exactly which record, for reviews and stock
             items: bag.map(({ title, artist, price, qty, image, productTitle, format }) =>
                 ({ title, artist, price, qty, image, productTitle, format })),
-            subtotal: subtotal(),
-            shipping: shippingCost(),
-            total,
+            shipping,
             credit,
             speed,
             eta: RATES[region.zone].eta[speed === 'express' ? 1 : 0],
@@ -424,27 +431,30 @@ form.addEventListener('submit', async (e) => {
                 last4: method === 'card' ? cardDigits.slice(-4) : null
             },
             address: addressLine
+        }, {
+            customer: {
+                name: `${data.get('first-name').trim()} ${data.get('last-name').trim()}`,
+                email: (data.get('email') || '').trim()
+            },
+            // Keep this as the account's shipping address if they asked to
+            saveAddress: account && form.elements['save-address'].checked ? {
+                region: region.code,
+                province: data.get('province'),
+                city: data.get('city'),
+                barangay: data.get('barangay'),
+                postal: data.get('postal'),
+                street: data.get('street'),
+                landmark: data.get('landmark')
+            } : null
         });
+
+        document.getElementById('confirm-text').textContent =
+            `Thanks, ${data.get('first-name').trim()}! Order ${orderNo} — ` +
+            `${paymentLine(method, total, receipt, cardDigits)}. We'll text ${data.get('phone')} when it ships.`;
+        document.getElementById('confirm-address').textContent = addressLine;
         document.getElementById('confirm-orders').hidden = !saved;
 
-        // Keep this as the account's shipping address if they asked to
-        if (form.elements['save-address'].checked) saveAccountAddress({
-            region: regionSelect.value,
-            province: data.get('province'),
-            city: data.get('city'),
-            barangay: data.get('barangay'),
-            postal: data.get('postal'),
-            street: data.get('street'),
-            landmark: data.get('landmark')
-        });
-
-        // Spend the store credit that went towards it
-        if (credit > 0) addCredit(currentAccount().id, -credit);
-
-        // Only now — after payment worked — take the records off the shelf
-        // (catalogue.js; at 0 they're sold out) and empty the bag
-        takeStock(bag);
-        saveBag([]);
+        // The server emptied the saved bag; empty this page's copy too
         bag.length = 0;
 
         document.getElementById('confirm-backdrop').hidden = false;
@@ -458,6 +468,13 @@ form.addEventListener('submit', async (e) => {
         processing = false;
         placeOrder.disabled = bag.length === 0;
         placeOrder.classList.remove('is-processing');
+        form.inert = false;
+        useCredit.disabled = false;
+        // Back from the wallet pop-up (now hidden): focus returns to the
+        // button rather than getting lost. The "order placed" pop-up keeps it.
+        if (walletBackdrop.contains(document.activeElement) || document.activeElement === document.body) {
+            placeOrder.focus();
+        }
         placeOrder.textContent = 'Place order';
     }
 });
@@ -470,3 +487,9 @@ form.addEventListener('submit', async (e) => {
 renderSummary();
 renderTotals();
 prefillFromAccount();
+
+// The "order placed" pop-up keeps the keyboard inside it too
+const confirmBackdrop = document.getElementById('confirm-backdrop');
+document.addEventListener('keydown', (e) => {
+    if (!confirmBackdrop.hidden) keepFocusIn(confirmBackdrop, e);
+});

@@ -91,7 +91,9 @@ backdrop.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !backdrop.hidden) closeMsgbox();
+    if (backdrop.hidden) return;
+    if (e.key === 'Escape') closeMsgbox();
+    keepFocusIn(dialog, e);
 });
 
 // Buttons that switch views: Sign in, Create an account, Back
@@ -139,13 +141,6 @@ document.getElementById('seller-account').addEventListener('click', () => {
 });
 
 /* ---------- Shared form handling ---------- */
-
-// Show a message in a form's error box and focus the field it's about
-function showError(box, message, field) {
-    box.textContent = message;
-    box.hidden = false;
-    if (field) field.focus();
-}
 
 // Run an async submit with the button locked, so a slow hash can't be
 // double-submitted; any thrown Error becomes the form's error message.

@@ -153,6 +153,18 @@ const checkoutNote = document.getElementById('checkout-note');
 const bag = loadBag();
 if (reconcileBag(bag).length) saveBag(bag);
 
+// The bag can change behind this page's back: checkout empties it, and
+// another tab can add to it. When the page comes back from the browser's
+// back/forward cache, reload it — otherwise
+// the next redraw would save the old bag over the new one.
+function reloadBag() {
+    bag.splice(0, bag.length, ...loadBag());
+    reconcileBag(bag);
+    renderBag();
+}
+// (api.js has already fetched the latest from the server by then)
+window.addEventListener('pageshow', (e) => { if (e.persisted) reloadBag(); });
+
 // Where focus was before a pop-up opened, so we can hand it back on close
 let lastFocusedInShop = null;
 
@@ -698,8 +710,10 @@ document.addEventListener('keydown', (e) => {
     // and the arrow keys are left for the reviews' sort menu
     if (!reviewsPop.hidden) {
         if (e.key === 'Escape') closeReviews();
+        keepFocusIn(reviewsPop, e);
         return;
     }
+    keepFocusIn(viewer, e);
     if (e.key === 'Escape') closeViewer();
     if (e.key === 'ArrowLeft') showShot(shotIndex - 1);
     if (e.key === 'ArrowRight') showShot(shotIndex + 1);
@@ -731,7 +745,9 @@ drawerClose.addEventListener('click', closeDrawer);
 drawerBackdrop.addEventListener('click', closeDrawer);
 
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
+    if (drawer.hidden) return;
+    if (e.key === 'Escape') closeDrawer();
+    keepFocusIn(drawer, e);
 });
 
 // Head to checkout — unless there's nothing to check out
@@ -770,7 +786,8 @@ window.addEventListener('hashchange', () => {
 // Resting the mouse on a record plays 30 seconds of its featured song
 // (data-preview, Apple's preview clip of data-song). Silent until the
 // visitor turns Sound on — browsers won't play audio before a click
-// anyway — and only where there's a real mouse to hover with.
+// anyway. Touch screens can't hover, so there a press and hold plays
+// it instead (setUpHoldPreviews, below).
 const SOUND_KEY = 'venaudio.sound';
 const PREVIEW_VOLUME = 0.5;
 const HOVER_DELAY = 400;   // ms of resting on a card before it plays, so sweeping past stays quiet
@@ -790,12 +807,14 @@ function fadeTo(target, done) {
     clearInterval(fadeTimer);
     fadeTimer = setInterval(() => {
         const gap = target - preview.volume;
-        if (Math.abs(gap) <= 0.05) {
-            preview.volume = target;
+        const before = preview.volume;
+        if (Math.abs(gap) > 0.05) preview.volume += Math.sign(gap) * 0.05;
+        // Done — or the volume can't be changed at all (iPhones and iPads
+        // fix it at full), in which case stop now instead of never
+        if (Math.abs(gap) <= 0.05 || preview.volume === before) {
+            if (Math.abs(gap) <= 0.05) preview.volume = target;
             clearInterval(fadeTimer);
             if (done) done();
-        } else {
-            preview.volume += Math.sign(gap) * 0.05;
         }
     }, 25);
 }
@@ -837,8 +856,18 @@ function setSound(on) {
     if (!on) stopPreview();
 }
 
-// Phones and tablets have no hover — the viewer's Spotify player covers them
+preview.addEventListener('ended', () => {
+    if (playingCard) playingCard.classList.remove('is-playing');
+    playingCard = null;
+});
+
+// Switching tabs shouldn't leave a song playing in the background
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopPreview();
+});
+
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    // A real mouse: rest on a record to hear it, once Sound is on
     setSound(readStore(SOUND_KEY) === true);
     soundToggle.addEventListener('click', () => setSound(!soundOn));
 
@@ -855,18 +884,109 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
         hoverCard = null;
         stopPreview();
     });
-
-    preview.addEventListener('ended', () => {
-        if (playingCard) playingCard.classList.remove('is-playing');
-        playingCard = null;
-    });
-
-    // Switching tabs shouldn't leave a song playing in the background
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) stopPreview();
-    });
 } else {
-    soundToggle.hidden = true;
+    setUpHoldPreviews();
+}
+
+/* ---------- Press-and-hold previews (phones and tablets) ----------
+   No hover on a touch screen, so: press and hold a sleeve to hear its
+   song, let go to stop. Holding is asking, so there's no Sound switch.
+   A quick tap still opens the record, and a swipe still scrolls. */
+function setUpHoldPreviews() {
+    const HOLD_DELAY = 350;   // ms: shorter than the phone's own long-press menu
+    const MOVE_LIMIT = 10;    // px a finger may drift before it counts as a scroll
+
+    // The Sound switch makes way for a hint saying how it works here
+    const hint = document.createElement('p');
+    hint.className = 'hold-hint';
+    hint.textContent = 'Hold a cover to listen';
+    soundToggle.replaceWith(hint);
+    document.documentElement.classList.add('hold-previews');   // style.css: no image menu on hold
+
+    let hold = null;          // { card, x, y, timer, started } while a finger is down
+    let swallowClick = false; // the tap that ends a hold mustn't also open the record
+
+    // Phones only let a page start sound from a tap. The very first tap
+    // anywhere plays a split second of silence through the preview player,
+    // which lets it play songs later on its own.
+    let unlocked = false;
+    preview.addEventListener('playing', () => {
+        unlocked = true;
+        hint.textContent = 'Hold a cover to listen';
+    });
+    function unlock() {
+        if (unlocked || !preview.paused) return;   // already allowed, or a song is playing
+        const n = 400;
+        const wav = new DataView(new ArrayBuffer(44 + n));
+        [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([at, tag]) =>
+            [...tag].forEach((ch, i) => wav.setUint8(at + i, ch.charCodeAt(0))));
+        wav.setUint32(4, 36 + n, true);
+        wav.setUint32(16, 16, true);      // format block size
+        wav.setUint16(20, 1, true);       // plain PCM
+        wav.setUint16(22, 1, true);       // mono
+        wav.setUint32(24, 8000, true);    // samples a second
+        wav.setUint32(28, 8000, true);    // bytes a second
+        wav.setUint16(32, 1, true);       // bytes a sample
+        wav.setUint16(34, 8, true);       // bits a sample
+        wav.setUint32(40, n, true);
+        for (let i = 0; i < n; i++) wav.setUint8(44 + i, 128);   // 128 = silence in 8-bit
+        const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+        preview.src = url;
+        preview.play().then(() => {
+            unlocked = true;
+            if (!playingCard) preview.pause();
+            URL.revokeObjectURL(url);
+        }).catch(() => URL.revokeObjectURL(url));
+    }
+    document.addEventListener('pointerup', unlock);
+
+    function endHold() {
+        if (!hold) return;
+        clearTimeout(hold.timer);
+        if (hold.started) stopPreview();
+        hold = null;
+    }
+
+    grid.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' || !e.isPrimary) return;
+        const art = e.target.closest('.art');
+        if (!art || e.target.closest('button')) return;   // the View button stays a button
+        endHold();
+        swallowClick = false;
+        const card = art.closest('.card');
+        hold = { card, x: e.clientX, y: e.clientY, started: false };
+        hold.timer = setTimeout(() => {
+            if (!hold || !card.dataset.preview) return;
+            hold.started = true;
+            swallowClick = true;
+            startPreview(card);
+            if (navigator.vibrate) navigator.vibrate(15);   // a small buzz on Android
+            // Refused because nothing was tapped yet this visit: say what to do
+            setTimeout(() => {
+                if (!unlocked && playingCard !== card) hint.textContent = 'Tap once, then hold a cover to listen';
+            }, 600);
+        }, HOLD_DELAY);
+    });
+
+    grid.addEventListener('pointermove', (e) => {
+        if (hold && !hold.started && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > MOVE_LIMIT) endHold();
+    });
+
+    // Letting go, or the browser taking the touch over to scroll
+    window.addEventListener('pointerup', endHold);
+    window.addEventListener('pointercancel', endHold);
+
+    // Long presses on pictures open the phone's own Save image menu — not here
+    grid.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('.art')) e.preventDefault();
+    });
+
+    grid.addEventListener('click', (e) => {
+        if (!swallowClick) return;
+        swallowClick = false;
+        e.stopPropagation();
+        e.preventDefault();
+    }, true);   // before the grid's own click opens the record
 }
 
 // First paint

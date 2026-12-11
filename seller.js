@@ -20,25 +20,18 @@ const FORMAT_LABELS = { vinyl: 'Vinyl LP', cd: 'CD', cassette: 'Cassette', boxse
 
 const shortDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { day: 'numeric', month: 'short', year: 'numeric' });
 
-// Small helper: an element with a class and text. Order and product details
-// come from localStorage, so they only ever go in as textContent.
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-}
-
 /* =============================================================
    SALES OVERVIEW
    ============================================================= */
 
-// Units and money per record across every order: { "artist|title": {...} }
+// Units and money per record across every order, keyed by saleKey()
+// (account.js), so Gabriel on vinyl and on CD are counted apart
 function salesByRecord(orders) {
     const totals = {};
     orders.forEach((order) => order.items.forEach((item) => {
-        const key = `${item.artist}|${item.title}`;
-        totals[key] = totals[key] || { title: item.title, artist: item.artist, units: 0, revenue: 0 };
+        const key = saleKey(item);
+        const format = item.format ? FORMAT_LABELS[item.format.replace(' signed', '')] : '';
+        totals[key] = totals[key] || { title: item.title, artist: item.artist, format, units: 0, revenue: 0 };
         totals[key].units += item.qty;
         totals[key].revenue += item.qty * item.price;
     }));
@@ -67,7 +60,7 @@ function renderOverview(orders) {
     const list = document.getElementById('seller-best');
     list.replaceChildren(...best.map((r) => {
         const li = el('li');
-        li.append(el('span', 'seller-best-name', `${r.title} — ${r.artist}`),
+        li.append(el('span', 'seller-best-name', `${r.title} — ${r.artist}${r.format ? ` (${r.format})` : ''}`),
                   el('span', 'seller-best-count', `${r.units} sold · ${money(r.revenue)}`));
         return li;
     }));
@@ -78,13 +71,9 @@ function renderOverview(orders) {
    ORDERS
    ============================================================= */
 
-// Older orders were saved before they carried the customer's name
+// Every order the server sends carries the customer (guests: the name typed at checkout)
 function customerOf(order) {
-    if (order.customer) return order.customer;
-    const demo = DEMO_ACCOUNTS.find((a) => a.id === order.accountId);
-    const stored = storedAccounts().find((a) => a.id === order.accountId);
-    const who = demo || (stored && profileOf(stored));
-    return who ? { name: who.name, email: who.email } : { name: 'Unknown customer', email: '' };
+    return order.customer || { name: 'Unknown customer', email: '' };
 }
 
 function paymentLabel(payment) {
@@ -133,8 +122,6 @@ function renderOrders(orders) {
    TRADE-INS
    ============================================================= */
 
-const TRADE_STATUS_TEXT = { pending: 'Waiting for you', accepted: 'Accepted', declined: 'Declined' };
-
 // Waiting ones first, then the rest newest first
 function renderTradeIns() {
     const list = document.getElementById('seller-tradeins');
@@ -178,17 +165,21 @@ function renderTradeIns() {
                     offer.focus();
                     return;
                 }
-                decideTradeIn(t.id, true, value);
-                document.getElementById('tradeins-status').textContent =
-                    `Accepted ${t.id}: ${money(value)} store credit added for ${t.customer.name}.`;
+                // null: already decided (say, in another tab) — nothing credited
+                const done = decideTradeIn(t.id, true, value);
+                document.getElementById('tradeins-status').textContent = done
+                    ? `Accepted ${t.id}: ${money(value)} store credit added for ${t.customer.name}.`
+                    : `${t.id} was already decided — nothing changed.`;
                 renderTradeIns();
             });
 
             const decline = el('button', 'seller-action seller-remove', 'Decline');
             decline.type = 'button';
             decline.addEventListener('click', () => {
-                decideTradeIn(t.id, false);
-                document.getElementById('tradeins-status').textContent = `Declined ${t.id}.`;
+                const done = decideTradeIn(t.id, false);
+                document.getElementById('tradeins-status').textContent = done
+                    ? `Declined ${t.id}.`
+                    : `${t.id} was already decided — nothing changed.`;
                 renderTradeIns();
             });
             decide.append(label, accept, decline);
@@ -258,12 +249,17 @@ function allProducts() {
     });
 }
 
-// Change one record's price / sold out / hidden
+// Change one record's price / stock / sold out / hidden on the server.
+// false (with the reason shown, and the table redrawn as it was) if it failed.
 function saveEdit(product, change) {
-    const changes = catalogueChanges();
-    const key = productKey(product.title, product.format);
-    changes.edits[key] = { ...changes.edits[key], ...change };
-    saveCatalogueChanges(changes);
+    try {
+        editProduct(productKey(product.title, product.format), change);   // catalogue.js
+        return true;
+    } catch (err) {
+        renderProducts();
+        productsStatus.textContent = `That change wasn't saved: ${err.message}`;
+        return false;
+    }
 }
 
 const productsStatus = document.getElementById('products-status');
@@ -302,14 +298,15 @@ function renderProducts() {
                 productsStatus.textContent = "Prices must be at least ₱1 — that change wasn't saved.";
                 return;
             }
-            saveEdit(product, { price: value });
+            if (!saveEdit(product, { price: value })) return;
             productsStatus.textContent = `Saved: ${product.name} (${product.label}) is now ${money(value)}.`;
             renderProducts();
         });
         priceCell.appendChild(price);
 
         // Units sold, matched by the name the shopper saw in their bag
-        const units = (sold[`${product.artist}|${product.name}`] || { units: 0 }).units;
+        const units = ((sold[productKey(product.title, product.format)] || { units: 0 }).units
+            + (sold[`${product.artist}|${product.name}`] || { units: 0 }).units);   // + older orders
 
         // Stock left — checkout takes sales off it; at 0 it's sold out
         const stockCell = el('td');
@@ -327,7 +324,7 @@ function renderProducts() {
                 productsStatus.textContent = "Stock must be 0 or more — that change wasn't saved.";
                 return;
             }
-            saveEdit(product, { stock: value });
+            if (!saveEdit(product, { stock: value })) return;
             productsStatus.textContent = value === 0
                 ? `${product.name} (${product.label}) is out of stock, so it shows as sold out.`
                 : `Saved: ${value} of ${product.name} (${product.label}) in stock.`;
@@ -349,7 +346,7 @@ function renderProducts() {
         // Ticked by hand, or automatically when the stock reaches 0
         const outOfStock = product.left <= 0;
         const soldOutCell = toggle('Sold out', product.soldOut || outOfStock, (on) => {
-            saveEdit(product, { soldOut: on });
+            if (!saveEdit(product, { soldOut: on })) return;
             productsStatus.textContent = `${product.name} is ${on ? 'now sold out' : 'back on sale'}.`;
             renderProducts();
         });
@@ -359,7 +356,7 @@ function renderProducts() {
             box.title = 'Out of stock — add stock to put it back on sale';
         }
         const shownCell = toggle('Shown in the shop', !product.hidden, (on) => {
-            saveEdit(product, { hidden: !on });
+            if (!saveEdit(product, { hidden: !on })) return;
             productsStatus.textContent = `${product.name} is ${on ? 'back in the shop' : 'hidden from the shop'}.`;
             renderProducts();
         });
@@ -370,10 +367,12 @@ function renderProducts() {
             const remove = el('button', 'seller-action seller-remove', 'Remove');
             remove.type = 'button';
             remove.addEventListener('click', () => {
-                const changes = catalogueChanges();
-                changes.added = changes.added.filter((p) => productKey(p.title, p.format) !== productKey(product.title, product.format));
-                delete changes.edits[productKey(product.title, product.format)];
-                saveCatalogueChanges(changes);
+                try {
+                    removeProduct(productKey(product.title, product.format));   // catalogue.js
+                } catch (err) {
+                    productsStatus.textContent = `Couldn't remove it: ${err.message}`;
+                    return;
+                }
                 productsStatus.textContent = `Removed ${product.name} from the shop.`;
                 renderProducts();
             });
@@ -463,14 +462,10 @@ addForm.addEventListener('submit', async (e) => {
         image
     };
 
-    const changes = catalogueChanges();
-    changes.added.push(product);
-    saveCatalogueChanges(changes);
-
-    // writeStore() fails quietly when storage is full — check it really landed
-    const landed = catalogueChanges().added.some((p) => productKey(p.title, p.format) === productKey(title, format));
-    if (!landed) {
-        return showAddError("Couldn't save it — this browser's storage is full. Try a smaller picture, or remove an added record.");
+    try {
+        addProduct(product);   // catalogue.js
+    } catch (err) {
+        return showAddError(`Couldn't add it: ${err.message}`);
     }
 
     addForm.reset();

@@ -34,11 +34,11 @@ async function shopRecords() {
     });
 }
 
-// Copies sold per record, most first. Orders store the card's shown name.
+// Copies sold per record, most first, keyed by saleKey() (account.js)
 function unitsSold() {
     const units = {};
     allOrders().forEach((order) => order.items.forEach((item) => {
-        const key = `${item.artist}|${item.title}`;
+        const key = saleKey(item);
         units[key] = (units[key] || 0) + item.qty;
     }));
     return Object.entries(units).sort((a, b) => b[1] - a[1]);
@@ -181,7 +181,9 @@ async function showBestSellers() {
     } catch {
         return;   // fetch() can't read browse.html from file:// — keep the picks
     }
-    const find = (key) => records.find((r) => `${r.artist}|${r.name}` === key);
+    // A sale key is "title|format", or "artist|shown name" for older orders
+    const find = (key) => records.find((r) => productKey(r.title, r.format) === key)
+        || records.find((r) => `${r.artist}|${r.name}` === key);
 
     const top = sold.map(([key]) => find(key)).filter(Boolean).slice(0, 3);
     if (top.length === 0) return;

@@ -138,12 +138,6 @@ function closeForm(view, form, focusBack) {
     focusBack.focus();
 }
 
-function showError(box, message, field) {
-    box.textContent = message;
-    box.hidden = false;
-    if (field) field.focus();
-}
-
 /* ---------- Details ---------- */
 
 editDetailsButton.addEventListener('click', () => {
@@ -205,8 +199,7 @@ editAddressButton.addEventListener('click', async () => {
     af.street.value = saved ? saved.street : '';
     af.landmark.value = saved ? saved.landmark || '' : '';
     if (saved) {
-        await picker.setAddress(saved);
-        af.postal.value = saved.postal;   // keep their own ZIP if they'd changed it
+        await picker.setAddress(saved);   // brings the saved ZIP back too
     } else {
         await picker.setAddress({ region: '', province: '', city: '', barangay: '' });
     }

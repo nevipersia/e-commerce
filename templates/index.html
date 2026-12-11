@@ -1,22 +1,14 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="style.css">
-    <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@200;400;800&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/png" href="images/faviconn.png">
-    <script src="bg.js" defer></script>
-    <script src="account.js" defer></script>
+{% extends "base.html" %}
+{% block title %}VenAudio{% endblock %}
+{% block scripts %}
     <script src="msgbox.js" defer></script>
-
-    <title>VenAudio</title>
-</head>
-<body>
-    <video autoplay muted loop playsinline preload="auto" id="gradient-bg">
-        <source src="videos/Olive-Green.mp4" type="video/mp4">
-    </video>
+{% endblock %}
+{% block body_class %}{% endblock %}
+{% block topbar %}
     <div id="cursor-glow"></div>
+{% endblock %}
+{% block footer %}{% endblock %}
+{% block content %}
 
     <main class="landing">
         <button type="button" class="logo-button" id="logo-button" aria-haspopup="dialog" aria-controls="entry-dialog">
@@ -52,7 +44,7 @@
                     <label class="field" for="signin-email">
                         <span>Email</span>
                         <input type="email" id="signin-email" name="email" autocomplete="email" required
-                               placeholder="you@example.com">
+                            placeholder="you@example.com">
                     </label>
                     <label class="field" for="signin-password">
                         <span>Password</span>
@@ -76,7 +68,7 @@
                 </button>
 
                 <!-- The shop's own account: opens the Seller dashboard. Hidden from
-                     shoppers — msgbox.js shows it only when seller.html sent you here. -->
+                    shoppers — msgbox.js shows it only when seller.html sent you here. -->
                 <button type="button" class="account-tile" id="seller-account" hidden>
                     <span class="account-avatar account-avatar-seller" aria-hidden="true" id="seller-initials"></span>
                     <span class="account-tile-text">
@@ -110,17 +102,17 @@
                     <label class="field" for="signup-email">
                         <span>Email</span>
                         <input type="email" id="signup-email" name="email" autocomplete="email" required
-                               placeholder="you@example.com">
+                            placeholder="you@example.com">
                     </label>
                     <label class="field" for="signup-phone">
                         <span>Mobile number <em>(optional)</em></span>
                         <input type="tel" id="signup-phone" name="phone" autocomplete="tel"
-                               placeholder="0917 123 4567" pattern="(\+63|0)\s?9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}">
+                            placeholder="0917 123 4567" pattern="(\+63|0)\s?9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}">
                     </label>
                     <label class="field" for="signup-password">
                         <span>Password <em>(at least 8 characters)</em></span>
                         <input type="password" id="signup-password" name="password" autocomplete="new-password"
-                               minlength="8" required>
+                            minlength="8" required>
                     </label>
                     <label class="field" for="signup-confirm">
                         <span>Confirm password</span>
@@ -138,5 +130,4 @@
             <button type="button" class="msgbox-close" id="msgbox-close" aria-label="Close">&times;</button>
         </div>
     </div>
-</body>
-</html>
+{% endblock %}

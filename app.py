@@ -1,0 +1,1144 @@
+"""VenAudio's server: serves the shop's pages and keeps its data in SQLite.
+
+Run it with:   python app.py      then open http://localhost:5000
+
+Laid out like the CoffeeShop-WebApp: first the functions that save to and
+read from the database (venaudio.db, next to this file), then the tables,
+then the Flask app and its routes.
+
+The pages are plain HTML, CSS and JS. Every page loads api.js, which asks
+GET /api/state for everything that page may show; each change goes to its
+own /api/ route, which checks it, saves it and sends the new state back.
+"""
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory, session
+from werkzeug.security import check_password_hash, generate_password_hash
+
+ROOT = Path(__file__).resolve().parent
+
+# The full path, so the database is always this one, whichever folder
+# VS Code (or a terminal) happens to start app.py from
+DB_FILE = ROOT / "venaudio.db"
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def short_id(prefix):
+    return f"{prefix}-{secrets.token_hex(3).upper()}"
+
+
+# ================================================================ talking to the database
+# The CoffeeShop's connect / cursor / execute / commit steps, written once.
+
+def query(sql, params=()):
+    """Run a SELECT and return its rows. Each row reads like a dict: row["email"]."""
+    con = sqlite3.connect(DB_FILE)
+    con.row_factory = sqlite3.Row
+    cur = con.cursor()
+    cur.execute(sql, params)
+    rows = cur.fetchall()
+    con.close()
+    return rows
+
+
+def query_one(sql, params=()):
+    """The first row of a SELECT, or None."""
+    rows = query(sql, params)
+    return rows[0] if rows else None
+
+
+def run(*statements):
+    """Run one or more changes, each an (sql, params) pair, and save them together,
+    so they either all happen or none do. Returns how many rows the last one changed."""
+    con = sqlite3.connect(DB_FILE)
+    cur = con.cursor()
+    for sql, params in statements:
+        cur.execute(sql, params)
+    con.commit()
+    con.close()
+    return cur.rowcount
+
+
+# ================================================================ accounts
+
+def get_account(account_id):
+    return query_one("SELECT * FROM accounts WHERE id = ?;", (account_id,))
+
+
+def get_account_by_email(email):
+    return query_one("SELECT * FROM accounts WHERE email = ? COLLATE NOCASE;", (email,))
+
+
+def save_account(account):
+    run(("INSERT INTO accounts(id, first_name, last_name, email, phone, password_hash, created_at)"
+         " VALUES(?,?,?,?,?,?,?);",
+         (account["id"], account["first_name"], account["last_name"], account["email"],
+          account["phone"], account["password_hash"], now())))
+
+
+def update_account_details(account_id, details):
+    run(("UPDATE accounts SET first_name = ?, last_name = ?, email = ?, phone = ? WHERE id = ?;",
+         (details["first_name"], details["last_name"], details["email"], details["phone"], account_id)))
+
+
+def save_account_address(account_id, address):
+    run(("UPDATE accounts SET address = ? WHERE id = ?;", (json.dumps(address), account_id)))
+
+
+def get_credits():
+    """Every account's store credit: { account id: pesos }."""
+    return {row["id"]: row["credit"] for row in query("SELECT id, credit FROM accounts;")}
+
+
+# ================================================================ bags
+
+def get_bag(visitor):
+    row = query_one("SELECT items FROM bags WHERE visitor = ?;", (visitor,))
+    return json.loads(row["items"]) if row else []
+
+
+def save_bag(visitor, items):
+    run(("INSERT INTO bags(visitor, items, updated_at) VALUES(?,?,?)"
+         " ON CONFLICT(visitor) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at;",
+         (visitor, json.dumps(items), now())))
+
+
+def delete_bag(visitor):
+    run(("DELETE FROM bags WHERE visitor = ?;", (visitor,)))
+
+
+# ================================================================ products
+
+def get_product(key):
+    return query_one("SELECT * FROM products WHERE key = ?;", (key,))
+
+
+def get_added_products():
+    """The records the seller added on the dashboard, oldest first."""
+    return query("SELECT * FROM products WHERE added = 1 ORDER BY created_at;")
+
+
+def save_added_product(product):
+    run(("INSERT INTO products(key, title, artist, format, label, price, stock, added, description,"
+         " tracks, spotify, image, created_at) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?);",
+         (product["key"], product["title"], product["artist"], product["format"], product["label"],
+          product["price"], product["stock"], product["description"], product["tracks"],
+          product["spotify"], product["image"], now())),
+        ("DELETE FROM product_edits WHERE key = ?;", (product["key"],)))
+
+
+def delete_added_product(key):
+    """Only records added on the dashboard can be removed. False if there was none."""
+    return run(("DELETE FROM product_edits WHERE key = ?;", (key,)),
+               ("DELETE FROM products WHERE key = ? AND added = 1;", (key,))) > 0
+
+
+def get_product_edit(key):
+    return query_one("SELECT * FROM product_edits WHERE key = ?;", (key,))
+
+
+def get_product_edits():
+    return query("SELECT * FROM product_edits;")
+
+
+def save_product_edit(key, change):
+    """The seller's change to one record: any of price, stock, sold_out, hidden."""
+    run(("INSERT OR IGNORE INTO product_edits(key) VALUES(?);", (key,)),
+        *((f"UPDATE product_edits SET {column} = ? WHERE key = ?;", (change[column], key))
+          for column in ("price", "stock", "sold_out", "hidden") if column in change))
+
+
+# ================================================================ orders
+
+def save_order(order, lines):
+    """Save a paid order and its lines, take what was bought off the shelf,
+    and spend the store credit used: all in one go, so it can't half-happen."""
+    statements = [(
+        "INSERT INTO orders(id, account_id, customer_name, customer_email, placed_at, subtotal, shipping,"
+        " credit, total, speed, eta, payment_method, payment_reference, payment_last4, address)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+        (order["id"], order["account_id"], order["customer_name"], order["customer_email"], now(),
+         order["subtotal"], order["shipping"], order["credit"], order["total"], order["speed"],
+         order["eta"], order["payment_method"], order["payment_reference"], order["payment_last4"],
+         order["address"]),
+    )]
+    for n, line in enumerate(lines):
+        statements.append((
+            "INSERT INTO order_items(order_id, line, product_title, format, title, artist, price, qty, image)"
+            " VALUES(?,?,?,?,?,?,?,?,?);",
+            (order["id"], n, line["product_title"], line["format"], line["title"], line["artist"],
+             line["price"], line["qty"], line["image"]),
+        ))
+        # At 0 left, the record shows as sold out
+        if line["left"] is not None:
+            statements.append((
+                "INSERT INTO product_edits(key, stock) VALUES(?,?)"
+                " ON CONFLICT(key) DO UPDATE SET stock = excluded.stock;",
+                (f"{line['product_title']}|{line['format']}", max(0, line["left"] - line["qty"])),
+            ))
+    if order["account_id"] and order["credit"]:
+        statements.append(("UPDATE accounts SET credit = credit - ? WHERE id = ?;",
+                           (order["credit"], order["account_id"])))
+    run(*statements)
+
+
+def get_orders(account_id=None):
+    """Orders, newest first: one account's, or everyone's when account_id is None."""
+    if account_id is None:
+        return query("SELECT * FROM orders ORDER BY placed_at DESC;")
+    return query("SELECT * FROM orders WHERE account_id = ? ORDER BY placed_at DESC;", (account_id,))
+
+
+def get_order(order_id):
+    return query_one("SELECT * FROM orders WHERE id = ?;", (order_id,))
+
+
+def order_exists(order_id):
+    return get_order(order_id) is not None
+
+
+def get_order_items():
+    """Every order line, grouped by order: { order id: [line, ...] }."""
+    items = {}
+    for row in query("SELECT * FROM order_items ORDER BY order_id, line;"):
+        items.setdefault(row["order_id"], []).append(row)
+    return items
+
+
+def set_order_status(order_id, status):
+    """Move an order on; shipped and delivered also keep the time. False if no such order."""
+    if status in ("shipped", "delivered"):
+        return run((f"UPDATE orders SET status = ?, {status}_at = ? WHERE id = ?;", (status, now(), order_id))) > 0
+    return run(("UPDATE orders SET status = ? WHERE id = ?;", (status, order_id))) > 0
+
+
+# ================================================================ reviews
+
+def get_reviews():
+    return query("SELECT * FROM reviews ORDER BY date DESC;")
+
+
+def save_review(review):
+    """One review per record per order: a new one replaces the old."""
+    if review["product"]:
+        remove_old = ("DELETE FROM reviews WHERE account_id = ? AND order_id = ? AND product = ?;",
+                      (review["account_id"], review["order_id"], review["product"]))
+    else:
+        remove_old = ("DELETE FROM reviews WHERE account_id = ? AND order_id = ? AND artist = ? AND name = ?;",
+                      (review["account_id"], review["order_id"], review["artist"], review["name"]))
+    run(remove_old,
+        ("INSERT INTO reviews(id, product, artist, name, rating, text, author, account_id, order_id, date)"
+         " VALUES(?,?,?,?,?,?,?,?,?,?);",
+         (review["id"], review["product"], review["artist"], review["name"], review["rating"],
+          review["text"], review["author"], review["account_id"], review["order_id"], now())))
+
+
+# ================================================================ trade-ins
+
+def get_tradeins(account_id=None):
+    """Trade-ins, newest first: one account's, or everyone's when account_id is None."""
+    if account_id is None:
+        return query("SELECT * FROM tradeins ORDER BY sent_at DESC;")
+    return query("SELECT * FROM tradeins WHERE account_id = ? ORDER BY sent_at DESC;", (account_id,))
+
+
+def get_tradein(tradein_id):
+    return query_one("SELECT * FROM tradeins WHERE id = ?;", (tradein_id,))
+
+
+def save_tradein(tradein):
+    run(("INSERT INTO tradeins(id, account_id, customer_name, customer_email, records, format, condition,"
+         " copies, photo, estimate, sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?);",
+         (tradein["id"], tradein["account_id"], tradein["customer_name"], tradein["customer_email"],
+          tradein["records"], tradein["format"], tradein["condition"], tradein["copies"],
+          tradein["photo"], tradein["estimate"], now())))
+
+
+def decide_tradein(tradein, accept, offer):
+    """Staff accept (the offer goes on the shopper's store credit) or decline."""
+    decision = ("UPDATE tradeins SET status = ?, offer = ?, decided_at = ? WHERE id = ?;",
+                ("accepted" if accept else "declined", offer, now(), tradein["id"]))
+    if accept:
+        run(decision, ("UPDATE accounts SET credit = credit + ? WHERE id = ?;", (offer, tradein["account_id"])))
+    else:
+        run(decision)
+
+
+# ================================================================ the base catalogue
+
+class CardReader(HTMLParser):
+    """Collects the data-* attributes of every <article class="card"> on the Browse page."""
+
+    def __init__(self):
+        super().__init__()
+        self.cards = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "article" and "card" in (attrs.get("class") or "").split():
+            self.cards.append(attrs)
+
+
+def read_browse_cards():
+    """The records written in templates/browse.html, the shop's base catalogue."""
+    reader = CardReader()
+    reader.feed((ROOT / "templates" / "browse.html").read_text(encoding="utf-8"))
+    products = []
+    for card in reader.cards:
+        stock = card.get("data-stock")
+        products.append({
+            "key": f"{card['data-title']}|{card['data-format']}",
+            "title": card["data-title"], "artist": card.get("data-artist", ""),
+            "format": card["data-format"], "label": card.get("data-label", ""),
+            "price": round(float(card["data-price"])),
+            "stock": int(stock) if stock not in (None, "") else None,
+        })
+    return products
+
+
+# The same two demo accounts the sign-in pop-up offers (account.js)
+DEMO_ACCOUNTS = [
+    {
+        "id": "demo-juan", "role": "shopper", "first_name": "Juan", "last_name": "dela Cruz",
+        "email": "juan.delacruz@example.com", "phone": "0917 123 4567",
+        "address": {
+            "region": "130000000", "province": "Metro Manila", "city": "Quezon City",
+            "barangay": "Teachers Village East", "postal": "1101",
+            "street": "Unit 4B, 88 Maginhawa St.", "landmark": "Across the bakeshop",
+        },
+    },
+    {
+        "id": "demo-seller", "role": "seller", "first_name": "VenAudio", "last_name": "Staff",
+        "email": "staff@venaudio.example", "phone": "", "address": None,
+    },
+]
+DEMO_IDS = {a["id"] for a in DEMO_ACCOUNTS}
+
+
+# ================================================================ the tables
+# Made when app.py starts, like the CoffeeShop's orders table. Every one
+# is "IF NOT EXISTS", so starting again never loses anything.
+# Money is whole pesos; times are ISO 8601 strings in UTC.
+
+con = sqlite3.connect(DB_FILE)
+cur = con.cursor()
+
+# Shoppers and staff. The two demo accounts have no password.
+cur.execute("""CREATE TABLE IF NOT EXISTS accounts(
+    id            TEXT PRIMARY KEY,
+    role          TEXT NOT NULL DEFAULT 'shopper',     -- 'shopper' or 'seller'
+    first_name    TEXT NOT NULL,
+    last_name     TEXT NOT NULL,
+    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    phone         TEXT NOT NULL DEFAULT '',
+    address       TEXT,                                -- JSON, the checkout address fields
+    password_hash TEXT,                                -- werkzeug hash; NULL for demo accounts
+    credit        INTEGER NOT NULL DEFAULT 0,          -- store credit in pesos
+    created_at    TEXT NOT NULL
+);""")
+
+# One bag per browser (the visitor id kept in the session cookie)
+cur.execute("""CREATE TABLE IF NOT EXISTS bags(
+    visitor    TEXT PRIMARY KEY,
+    items      TEXT NOT NULL,                          -- JSON list of bag lines
+    updated_at TEXT NOT NULL
+);""")
+
+# Every record the shop sells: the Browse page's cards (added = 0), copied in
+# below, and the ones the seller adds on the dashboard (added = 1)
+cur.execute("""CREATE TABLE IF NOT EXISTS products(
+    key         TEXT PRIMARY KEY,                      -- "title|format"
+    title       TEXT NOT NULL,
+    artist      TEXT NOT NULL,
+    format      TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    price       INTEGER NOT NULL,
+    stock       INTEGER,                               -- starting stock; NULL = never runs out
+    added       INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT '',
+    tracks      TEXT NOT NULL DEFAULT '',
+    spotify     TEXT NOT NULL DEFAULT '',
+    image       TEXT NOT NULL DEFAULT '',              -- data: URL for added records
+    created_at  TEXT NOT NULL
+);""")
+
+# The seller's changes to a record, and what's left in stock
+cur.execute("""CREATE TABLE IF NOT EXISTS product_edits(
+    key      TEXT PRIMARY KEY,
+    price    INTEGER,
+    sold_out INTEGER NOT NULL DEFAULT 0,
+    hidden   INTEGER NOT NULL DEFAULT 0,
+    stock    INTEGER                                   -- left now; NULL = still the starting stock
+);""")
+
+cur.execute("""CREATE TABLE IF NOT EXISTS orders(
+    id                TEXT PRIMARY KEY,                -- "VND-XXXXXX"
+    account_id        TEXT REFERENCES accounts(id),    -- NULL for a guest
+    customer_name     TEXT NOT NULL,
+    customer_email    TEXT NOT NULL DEFAULT '',
+    placed_at         TEXT NOT NULL,
+    subtotal          INTEGER NOT NULL,
+    shipping          INTEGER NOT NULL,
+    credit            INTEGER NOT NULL DEFAULT 0,
+    total             INTEGER NOT NULL,
+    speed             TEXT NOT NULL,
+    eta               TEXT NOT NULL DEFAULT '',
+    payment_method    TEXT NOT NULL,
+    payment_reference TEXT,
+    payment_last4     TEXT,
+    address           TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'processing',  -- processing, shipped, delivered
+    shipped_at        TEXT,
+    delivered_at      TEXT
+);""")
+
+cur.execute("""CREATE TABLE IF NOT EXISTS order_items(
+    order_id      TEXT NOT NULL REFERENCES orders(id),
+    line          INTEGER NOT NULL,
+    product_title TEXT,
+    format        TEXT,
+    title         TEXT NOT NULL,                       -- the name shown on the card
+    artist        TEXT NOT NULL,
+    price         INTEGER NOT NULL,
+    qty           INTEGER NOT NULL,
+    image         TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (order_id, line)
+);""")
+
+cur.execute("""CREATE TABLE IF NOT EXISTS reviews(
+    id         TEXT PRIMARY KEY,
+    product    TEXT NOT NULL DEFAULT '',               -- "title|format", '' for old orders
+    artist     TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    rating     INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    text       TEXT NOT NULL DEFAULT '',
+    author     TEXT NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    order_id   TEXT NOT NULL REFERENCES orders(id),
+    date       TEXT NOT NULL
+);""")
+
+cur.execute("""CREATE TABLE IF NOT EXISTS tradeins(
+    id             TEXT PRIMARY KEY,                   -- "TRD-XXXXXX"
+    account_id     TEXT NOT NULL REFERENCES accounts(id),
+    customer_name  TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    records        TEXT NOT NULL,
+    format         TEXT NOT NULL,
+    condition      TEXT NOT NULL,
+    copies         INTEGER NOT NULL,
+    photo          TEXT NOT NULL DEFAULT '',           -- data: URL
+    estimate       INTEGER NOT NULL,
+    offer          INTEGER,
+    status         TEXT NOT NULL DEFAULT 'pending',    -- pending, accepted, declined
+    sent_at        TEXT NOT NULL,
+    decided_at     TEXT
+);""")
+
+# The demo accounts
+for a in DEMO_ACCOUNTS:
+    cur.execute(
+        "INSERT OR IGNORE INTO accounts(id, role, first_name, last_name, email, phone, address, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?);",
+        (a["id"], a["role"], a["first_name"], a["last_name"], a["email"], a["phone"],
+         json.dumps(a["address"]) if a["address"] else None, now()),
+    )
+
+# The Browse page's cards, so the server can check prices and stock.
+# Editing a card there updates its row here on the next start.
+for p in read_browse_cards():
+    cur.execute(
+        "INSERT INTO products(key, title, artist, format, label, price, stock, added, created_at)"
+        " VALUES(?,?,?,?,?,?,?,0,?)"
+        " ON CONFLICT(key) DO UPDATE SET artist = excluded.artist, label = excluded.label,"
+        " price = excluded.price, stock = excluded.stock WHERE products.added = 0;",
+        (p["key"], p["title"], p["artist"], p["format"], p["label"], p["price"], p["stock"], now()),
+    )
+
+con.commit()
+con.close()
+
+
+# ================================================================ the app
+
+def secret_key():
+    """Flask signs the sign-in cookie with this. Made once, kept in secret_key.txt
+    (not served, not in git), so sign-ins survive restarts."""
+    path = ROOT / "secret_key.txt"
+    if not path.exists():
+        path.write_text(secrets.token_hex(32))
+    return path.read_text().strip()
+
+
+app = Flask(__name__, static_folder=None, template_folder="templates")
+app.secret_key = secret_key()
+app.config.update(
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,            # a resized photo is ~100 KB; this is plenty
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_HTTPONLY=True,
+)
+
+
+class ApiError(Exception):
+    """A problem to show the visitor: the message goes back as {"error": ...}."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+@app.errorhandler(ApiError)
+def api_error(err):
+    return jsonify(error=str(err)), err.status
+
+
+@app.errorhandler(413)
+def too_large(_err):
+    return jsonify(error="That's too big to send. Try a smaller picture."), 413
+
+
+# ---------------------------------------------------------------- who's asking
+
+def visitor_id():
+    """Each browser gets an id of its own, kept in the session cookie. The bag hangs off it."""
+    session.permanent = True
+    if "visitor" not in session:
+        session["visitor"] = uuid.uuid4().hex
+    return session["visitor"]
+
+
+def current_account():
+    account_id = session.get("account")
+    return get_account(account_id) if account_id else None
+
+
+def require_account(message="Sign in first."):
+    account = current_account()
+    if account is None:
+        raise ApiError(message, 401)
+    return account
+
+
+def require_seller():
+    account = current_account()
+    if account is None or account["role"] != "seller":
+        raise ApiError("Only staff can do that.", 403)
+    return account
+
+
+# ---------------------------------------------------------------- reading what was sent
+
+def body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError("Expected a JSON object.")
+    return data
+
+
+def text(data, name, limit=200, required=True):
+    value = data.get(name, "")
+    value = value.strip() if isinstance(value, str) else ""
+    if required and not value:
+        raise ApiError(f"Missing {name}.")
+    return value[:limit]
+
+
+def whole(value, name, low=0, high=None):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ApiError(f"{name} must be a number.")
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ApiError(f"{name} must be a number.")
+    number = round(number)
+    if number < low or (high is not None and number > high):
+        raise ApiError(f"{name} is out of range.")
+    return number
+
+
+# ---------------------------------------------------------------- rows -> what the pages expect
+
+def profile(row):
+    return {
+        "id": row["id"], "role": row["role"],
+        "firstName": row["first_name"], "lastName": row["last_name"],
+        "name": f"{row['first_name']} {row['last_name']}",
+        "initials": (row["first_name"][:1] + row["last_name"][:1]).upper(),
+        "email": row["email"], "phone": row["phone"],
+        "address": json.loads(row["address"]) if row["address"] else None,
+    }
+
+
+def order_json(row, items):
+    order = {
+        "id": row["id"], "accountId": row["account_id"], "placedAt": row["placed_at"],
+        "items": [{
+            "title": i["title"], "artist": i["artist"], "price": i["price"], "qty": i["qty"],
+            "image": i["image"], "productTitle": i["product_title"], "format": i["format"],
+        } for i in items],
+        "subtotal": row["subtotal"], "shipping": row["shipping"], "credit": row["credit"],
+        "total": row["total"], "speed": row["speed"], "eta": row["eta"],
+        "payment": {"method": row["payment_method"], "reference": row["payment_reference"],
+                    "last4": row["payment_last4"]},
+        "address": row["address"], "status": row["status"],
+        "customer": {"name": row["customer_name"], "email": row["customer_email"]},
+    }
+    if row["shipped_at"]:
+        order["shippedAt"] = row["shipped_at"]
+    if row["delivered_at"]:
+        order["deliveredAt"] = row["delivered_at"]
+    return order
+
+
+def review_json(r):
+    return {
+        "id": r["id"], "product": r["product"], "artist": r["artist"], "name": r["name"],
+        "rating": r["rating"], "text": r["text"], "author": r["author"],
+        "accountId": r["account_id"], "orderId": r["order_id"], "date": r["date"],
+    }
+
+
+def tradein_json(t):
+    return {
+        "id": t["id"], "accountId": t["account_id"],
+        "customer": {"name": t["customer_name"], "email": t["customer_email"]},
+        "records": t["records"], "format": t["format"], "condition": t["condition"],
+        "copies": t["copies"], "photo": t["photo"], "estimate": t["estimate"], "offer": t["offer"],
+        "status": t["status"], "sentAt": t["sent_at"], "decidedAt": t["decided_at"],
+    }
+
+
+def catalogue_json():
+    """The seller's changes in the shape catalogue.js uses: { edits, added }."""
+    edits = {}
+    for e in get_product_edits():
+        edit = {}
+        if e["price"] is not None:
+            edit["price"] = e["price"]
+        if e["sold_out"]:
+            edit["soldOut"] = True
+        if e["hidden"]:
+            edit["hidden"] = True
+        if e["stock"] is not None:
+            edit["stock"] = e["stock"]
+        edits[e["key"]] = edit
+    added = [{
+        "title": p["title"], "artist": p["artist"], "format": p["format"], "label": p["label"],
+        "price": p["price"], "desc": p["description"], "tracks": p["tracks"],
+        "spotify": p["spotify"], "stock": p["stock"], "image": p["image"],
+    } for p in get_added_products()]
+    return {"edits": edits, "added": added}
+
+
+def state():
+    """Everything a page may show, for whoever is signed in on this browser."""
+    account = current_account()
+    seller = account is not None and account["role"] == "seller"
+    items = get_order_items()
+    every_order = [order_json(o, items.get(o["id"], [])) for o in get_orders()]
+
+    if seller:
+        orders = every_order
+        tradeins = get_tradeins()
+        credit = get_credits()
+    elif account is not None:
+        orders = [o for o in every_order if o["accountId"] == account["id"]]
+        tradeins = get_tradeins(account["id"])
+        credit = {account["id"]: account["credit"]}
+    else:
+        orders, tradeins, credit = [], [], {}
+
+    return {
+        "account": profile(account) if account else None,
+        "bag": get_bag(visitor_id()),
+        "orders": orders,
+        # About's best sellers count every sale, but shoppers only need the records
+        "sales": [{"placedAt": o["placedAt"], "items": o["items"]} for o in every_order],
+        "reviews": [review_json(r) for r in get_reviews()],
+        "tradeins": [tradein_json(t) for t in tradeins],
+        "credit": credit,
+        "catalogue": catalogue_json(),
+    }
+
+
+def with_state(**extra):
+    return jsonify(**extra, state=state())
+
+
+# ================================================================ the routes
+
+@app.get("/api/state")
+def get_state():
+    return jsonify(state())
+
+
+# ----- accounts
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def email_taken(email, except_id=None):
+    account = get_account_by_email(email)
+    return account is not None and account["id"] != except_id
+
+
+def checked_details(data):
+    details = {
+        "first_name": text(data, "firstName", 60),
+        "last_name": text(data, "lastName", 60),
+        "email": text(data, "email", 120).lower(),
+        "phone": text(data, "phone", 20, required=False),
+    }
+    if not EMAIL_RE.match(details["email"]):
+        raise ApiError("Enter a valid email address.")
+    return details
+
+
+@app.post("/api/signup")
+def sign_up():
+    data = body()
+    details = checked_details(data)
+    password = data.get("password")
+    if not isinstance(password, str) or len(password) < 8:
+        raise ApiError("Your password needs at least 8 characters.")
+    if email_taken(details["email"]):
+        raise ApiError("That email already has an account. Sign in instead.", 409)
+
+    account = {**details, "id": f"acct-{uuid.uuid4()}", "password_hash": generate_password_hash(password)}
+    save_account(account)
+    session["account"] = account["id"]
+    return with_state()
+
+
+@app.post("/api/signin")
+def sign_in():
+    data = body()
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
+    account = get_account_by_email(text(data, "email", 120))
+    if account is not None and account["id"] in DEMO_IDS:
+        raise ApiError("The demo accounts don't use a password — choose one below instead.")
+    # One message for "no such email" and "wrong password", so the form
+    # doesn't tell a stranger which emails have accounts
+    if account is None or not account["password_hash"] or not check_password_hash(account["password_hash"], password):
+        raise ApiError("That email and password don't match an account.", 401)
+    session["account"] = account["id"]
+    return with_state()
+
+
+# One click on a demo tile. (Still a demo: anyone can open the staff account.)
+@app.post("/api/signin/demo")
+def sign_in_demo():
+    account_id = body().get("id")
+    if account_id not in DEMO_IDS:
+        raise ApiError("No such demo account.", 404)
+    session["account"] = account_id
+    return with_state()
+
+
+@app.post("/api/signout")
+def sign_out():
+    session.pop("account", None)      # the visitor id stays, so the bag does too
+    return with_state()
+
+
+@app.put("/api/account")
+def update_account():
+    account = require_account()
+    if account["id"] in DEMO_IDS:
+        raise ApiError("Only accounts you created can be edited.", 403)
+    details = checked_details(body())
+    if email_taken(details["email"], account["id"]):
+        raise ApiError("That email already belongs to another account.", 409)
+    update_account_details(account["id"], details)
+    return with_state()
+
+
+ADDRESS_FIELDS = ("region", "province", "city", "barangay", "postal", "street", "landmark")
+
+
+def checked_address(data):
+    if not isinstance(data, dict):
+        raise ApiError("Missing the address.")
+    address = {f: text(data, f, 200, required=f != "landmark") for f in ADDRESS_FIELDS}
+    if not re.fullmatch(r"\d{4}", address["postal"]):
+        raise ApiError("Postal codes are 4 digits.")
+    return address
+
+
+@app.put("/api/account/address")
+def update_address():
+    account = require_account()
+    address = checked_address(body())
+    if account["id"] not in DEMO_IDS:      # the demo accounts are shared, so stay as they are
+        save_account_address(account["id"], address)
+    return with_state()
+
+
+# ----- bag
+
+@app.put("/api/bag")
+def put_bag():
+    items = body().get("items")
+    if not isinstance(items, list) or len(items) > 100:
+        raise ApiError("The bag should be a list.")
+    save_bag(visitor_id(), items)
+    return jsonify(ok=True)
+
+
+# ----- orders
+
+def product_now(key):
+    """A record as the shop has it now: price, stock left, and whether it can be bought."""
+    product = get_product(key)
+    if product is None:
+        return None
+    edit = get_product_edit(key)
+    price = edit["price"] if edit and edit["price"] is not None else product["price"]
+    left = edit["stock"] if edit and edit["stock"] is not None else product["stock"]
+    buyable = not (edit and (edit["hidden"] or edit["sold_out"])) and (left is None or left > 0)
+    return {"price": price, "left": left, "buyable": buyable}
+
+
+PAYMENTS = {"cod", "gcash", "maya", "card", "credit"}
+
+
+@app.post("/api/orders")
+def place_order():
+    """Checkout, after payment worked: check the crate against the shop, then save
+    the order (taking the stock and the credit), keep the address and empty the bag."""
+    data = body()
+    order = data.get("order")
+    if not isinstance(order, dict):
+        raise ApiError("Missing the order.")
+    items = order.get("items")
+    if not isinstance(items, list) or not items or len(items) > 50:
+        raise ApiError("Your crate is empty.")
+
+    account = current_account()
+    changed = "Your crate changed — check the summary, then place the order again."
+
+    lines = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ApiError("Bad crate line.")
+        qty = whole(item.get("qty"), "Quantity", 1, 10)
+        price = whole(item.get("price"), "Price")
+        product_title = item.get("productTitle") if isinstance(item.get("productTitle"), str) else None
+        fmt = item.get("format") if isinstance(item.get("format"), str) else None
+        left = None
+        if product_title:
+            shop = product_now(f"{product_title}|{fmt}")
+            if shop is None or not shop["buyable"] or shop["price"] != price:
+                raise ApiError(changed, 409)
+            if shop["left"] is not None and qty > shop["left"]:
+                raise ApiError(changed, 409)
+            left = shop["left"]
+        image = item.get("image") if isinstance(item.get("image"), str) else ""
+        lines.append({
+            "product_title": product_title, "format": fmt, "qty": qty, "price": price, "left": left,
+            "title": text(item, "title", 200), "artist": text(item, "artist", 200),
+            "image": image if len(image) < 400_000 else "",
+        })
+
+    subtotal = sum(line["price"] * line["qty"] for line in lines)
+    shipping = whole(order.get("shipping"), "Shipping", 0, 1000)
+    credit = whole(order.get("credit", 0), "Credit")
+    if credit and (account is None or credit > account["credit"] or credit > subtotal + shipping):
+        raise ApiError("That's more store credit than you have.", 409)
+    total = subtotal + shipping - credit
+
+    payment = order.get("payment") if isinstance(order.get("payment"), dict) else {}
+    method = payment.get("method")
+    if method not in PAYMENTS or (method == "credit") != (total == 0):
+        raise ApiError("Pick how you'd like to pay.")
+
+    customer = data.get("customer") if isinstance(data.get("customer"), dict) else {}
+    if account is not None:
+        name, email = f"{account['first_name']} {account['last_name']}", account["email"]
+    else:
+        name = text(customer, "name", 120, required=False) or "Guest"
+        email = text(customer, "email", 120, required=False)
+
+    address = checked_address(data["saveAddress"]) if data.get("saveAddress") else None
+
+    order_id = short_id("VND")
+    while order_exists(order_id):
+        order_id = short_id("VND")
+
+    save_order({
+        "id": order_id, "account_id": account["id"] if account else None,
+        "customer_name": name, "customer_email": email,
+        "subtotal": subtotal, "shipping": shipping, "credit": credit, "total": total,
+        "speed": order.get("speed") if order.get("speed") in ("standard", "express") else "standard",
+        "eta": text(order, "eta", 80, required=False),
+        "payment_method": method,
+        "payment_reference": str(payment.get("reference"))[:40] if payment.get("reference") else None,
+        "payment_last4": str(payment.get("last4"))[:4] if method == "card" and payment.get("last4") else None,
+        "address": text(order, "address", 400),
+    }, lines)
+
+    if address and account is not None and account["id"] not in DEMO_IDS:
+        save_account_address(account["id"], address)
+    delete_bag(visitor_id())
+
+    # `saved`: whether it shows on My orders (guests have no account to show it under)
+    return with_state(id=order_id, saved=account is not None)
+
+
+ORDER_STATUSES = ("processing", "shipped", "delivered")
+
+
+@app.patch("/api/orders/<order_id>")
+def update_order_status(order_id):
+    require_seller()
+    status = body().get("status")
+    if status not in ORDER_STATUSES:
+        raise ApiError("Unknown status.")
+    if not set_order_status(order_id, status):
+        raise ApiError("No such order.", 404)
+    return with_state()
+
+
+# ----- reviews
+
+REVIEW_MAX = 500
+
+
+@app.post("/api/reviews")
+def write_review():
+    account = require_account("Sign in to write a review.")
+    data = body()
+    order = get_order(data.get("orderId"))
+    if order is None or order["account_id"] != account["id"]:
+        raise ApiError("That isn't one of your orders.", 404)
+    if order["status"] != "delivered":
+        raise ApiError("You can review a record once it has arrived.")
+    rating = whole(data.get("rating"), "Rating", 0, 5)
+    if rating < 1:
+        raise ApiError("Pick from one to five stars.")
+
+    # The record must be a line of this order: the same record key when the
+    # order kept one, else the same artist and shown name
+    item = data.get("item") if isinstance(data.get("item"), dict) else {}
+    line = next((i for i in get_order_items().get(order["id"], [])
+                 if i["title"] == item.get("title") and i["artist"] == item.get("artist")
+                 and (not item.get("productTitle")
+                      or (i["product_title"] == item.get("productTitle") and i["format"] == item.get("format")))),
+                None)
+    if line is None:
+        raise ApiError("That record isn't in this order.", 404)
+
+    review_id = short_id("rev").lower()
+    save_review({
+        "id": review_id,
+        "product": f"{line['product_title']}|{line['format']}" if line["product_title"] else "",
+        "artist": line["artist"], "name": line["title"], "rating": rating,
+        "text": text(data, "text", REVIEW_MAX, required=False),
+        "author": f"{account['first_name']} {account['last_name'][:1].upper()}.",
+        "account_id": account["id"], "order_id": order["id"],
+    })
+    return with_state(id=review_id)
+
+
+# ----- trade-ins and store credit
+
+TRADE_VALUES = {"Vinyl LP": 400, "CD": 150, "Boxset": 600, "Cassette": 100}
+TRADE_CONDITIONS = {"Mint": 1, "Very Good": 0.6, "Played to death": 0.15}
+TRADE_MAX_COPIES = 20
+PHOTO_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$")
+
+
+def trade_estimate(fmt, condition, copies):
+    """Same sum as tradeEstimate() in account.js: per-copy value x condition, to the nearest ₱10."""
+    return round(TRADE_VALUES[fmt] * TRADE_CONDITIONS[condition] * min(copies, TRADE_MAX_COPIES) / 10) * 10
+
+
+@app.post("/api/tradeins")
+def send_tradein():
+    account = require_account("Sign in first — the credit goes on your account.")
+    data = body()
+    fmt, condition = data.get("format"), data.get("condition")
+    if fmt not in TRADE_VALUES:
+        raise ApiError("Pick what you're trading.")
+    if condition not in TRADE_CONDITIONS:
+        raise ApiError("Pick their condition.")
+    copies = whole(data.get("copies"), "Copies", 1, TRADE_MAX_COPIES)
+    photo = data.get("photo") if isinstance(data.get("photo"), str) else ""
+    if not PHOTO_RE.match(photo):
+        raise ApiError("Add a photo of the records.")
+
+    tradein_id = short_id("TRD")
+    save_tradein({
+        "id": tradein_id, "account_id": account["id"],
+        "customer_name": f"{account['first_name']} {account['last_name']}",
+        "customer_email": account["email"],
+        "records": text(data, "records", 200), "format": fmt, "condition": condition,
+        "copies": copies, "photo": photo, "estimate": trade_estimate(fmt, condition, copies),
+    })
+    return with_state(id=tradein_id)
+
+
+@app.post("/api/tradeins/<tradein_id>/decision")
+def decide_tradein_route(tradein_id):
+    require_seller()
+    data = body()
+    accept = bool(data.get("accept"))
+    offer = whole(data.get("offer"), "Offer") if accept else None
+    tradein = get_tradein(tradein_id)
+    if tradein is None:
+        raise ApiError("No such trade-in.", 404)
+    if tradein["status"] != "pending":
+        raise ApiError("Already decided.", 409)    # say, in another tab
+    decide_tradein(tradein, accept, offer)
+    return with_state(id=tradein_id)
+
+
+# ----- the seller's catalogue changes
+
+FORMATS = {"vinyl", "cd", "cassette", "boxset"}
+SPOTIFY_RE = re.compile(r"^(album|track)/[A-Za-z0-9]{22}$")
+
+
+@app.patch("/api/catalogue/<path:key>")
+def edit_product(key):
+    """Change one record's price, stock, sold-out or hidden flag."""
+    require_seller()
+    data = body()
+    if get_product(key) is None:
+        raise ApiError("No such record.", 404)
+    change = {}
+    if "price" in data:
+        change["price"] = whole(data["price"], "Price", 1, 1_000_000)
+    if "stock" in data:
+        change["stock"] = whole(data["stock"], "Stock", 0, 100_000)
+    if "soldOut" in data:
+        change["sold_out"] = int(bool(data["soldOut"]))
+    if "hidden" in data:
+        change["hidden"] = int(bool(data["hidden"]))
+    save_product_edit(key, change)
+    return with_state()
+
+
+@app.post("/api/catalogue")
+def add_product():
+    """A new record from the dashboard's Add form."""
+    require_seller()
+    data = body()
+    title, fmt = text(data, "title", 120), data.get("format")
+    # "vinyl", or "vinyl signed" for a signed copy (FORMAT_LABELS in seller.js)
+    if not isinstance(fmt, str) or fmt.removesuffix(" signed") not in FORMATS:
+        raise ApiError("Pick a format.")
+    image = data.get("image") if isinstance(data.get("image"), str) else ""
+    if not PHOTO_RE.match(image):
+        raise ApiError("Add a picture of the record.")
+    spotify = data.get("spotify") or ""
+    if spotify and not SPOTIFY_RE.match(spotify):
+        raise ApiError("That isn't a Spotify album or song link.")
+    key = f"{title}|{fmt}"
+    if get_product(key) is not None:
+        raise ApiError("The shop already has that record in that format.", 409)
+    stock = data.get("stock")
+    save_added_product({
+        "key": key, "title": title, "artist": text(data, "artist", 120), "format": fmt,
+        "label": text(data, "label", 80), "price": whole(data.get("price"), "Price", 1, 1_000_000),
+        "stock": None if stock in (None, "") else whole(stock, "Stock", 0, 100_000),
+        "description": text(data, "desc", 600, required=False),
+        "tracks": text(data, "tracks", 2000, required=False),
+        "spotify": spotify, "image": image,
+    })
+    return with_state()
+
+
+@app.delete("/api/catalogue/<path:key>")
+def remove_product(key):
+    """Only records added on the dashboard can be removed; the originals can be hidden."""
+    require_seller()
+    if not delete_added_product(key):
+        raise ApiError("Only records added on the dashboard can be removed.", 404)
+    return with_state()
+
+
+@app.route("/api/<path:_rest>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+def api_not_found(_rest):
+    raise ApiError("No such API endpoint.", 404)
+
+
+# ----- the pages
+
+# Each one is templates/<name>.html, filled into templates/base.html. They keep
+# their .html addresses, so every link and script in the site still works.
+PAGES = {"index", "browse", "about", "contact", "checkout", "orders", "account", "seller"}
+
+
+@app.get("/")
+def home():
+    return render_template("index.html", page="index")
+
+
+@app.get("/<name>.html")
+def page(name):
+    if name not in PAGES:
+        abort(404)
+    response = app.make_response(render_template(f"{name}.html", page=name))
+    response.headers["Cache-Control"] = "no-cache"    # edits show up on reload
+    return response
+
+
+# ----- the site's own files (CSS, JS, pictures, sound, data)
+
+# Only these kinds of file are served, and nothing from the private folders,
+# so venaudio.db, secret_key.txt, this file and the git history stay off the web.
+PUBLIC_TYPES = {".css", ".js", ".json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+                ".ico", ".mp3", ".mp4", ".webm", ".ogg", ".pdf", ".woff", ".woff2"}
+PRIVATE_DIRS = {"templates", "tools", ".venv", "__pycache__"}
+
+
+@app.get("/<path:path>")
+def site_file(path):
+    parts = Path(path).parts
+    if (not parts or parts[0] in PRIVATE_DIRS or any(p.startswith(".") for p in parts)
+            or Path(path).suffix.lower() not in PUBLIC_TYPES):
+        abort(404)
+    response = send_from_directory(ROOT, path)
+    if path.endswith((".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache"    # edits show up on reload
+    return response
+
+
+# ================================================================ start
+
+def wifi_address():
+    """This PC's address on the local network (e.g. 192.168.1.23), or None.
+    Connecting a UDP socket sends nothing; it only asks Windows which network
+    card it would use, and so which address the other devices can reach."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    # 0.0.0.0 lets phones and laptops on the same wifi open the shop too.
+    # Set HOST=127.0.0.1 to keep it to this PC only (say, on public wifi).
+    host = os.environ.get("HOST", "0.0.0.0")
+    print(f"VenAudio is running at http://localhost:{port}  (Ctrl+C to stop)")
+    if host == "0.0.0.0" and wifi_address():
+        print(f"On other devices on this wifi, open http://{wifi_address()}:{port}")
+    app.run(host=host, port=port, debug=os.environ.get("FLASK_DEBUG") == "1")

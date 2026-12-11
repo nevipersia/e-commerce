@@ -120,7 +120,7 @@ function createAddressPicker(fields, { onRegionChange = () => {} } = {}) {
     });
 
     // Pick a full address in one go, e.g. from the signed-in account
-    async function setAddress({ region: code, province: prov, city: town, barangay: brgy }) {
+    async function setAddress({ region: code, province: prov, city: town, barangay: brgy, postal: savedZip }) {
         region.value = code;
         await regionChanged();
         province.value = prov;
@@ -129,6 +129,12 @@ function createAddressPicker(fields, { onRegionChange = () => {} } = {}) {
         cityChanged();
         barangay.value = brgy;
         updatePostal();   // setting .value doesn't fire 'change'
+
+        // Where the address alone can't pin down one ZIP, keep the saved one
+        if (savedZip && !postal.value) {
+            postal.value = savedZip;
+            postalHint.textContent = '';
+        }
     }
 
     return {

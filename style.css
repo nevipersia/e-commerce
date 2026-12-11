@@ -855,6 +855,25 @@ body {
     display: inline;
 }
 
+/* Touch screens: the Sound switch becomes this hint (browse.js, setUpHoldPreviews) */
+.hold-hint {
+    margin: 0;
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(239, 236, 231, 0.75);
+}
+
+/* Holding a sleeve plays its song, so the phone's own long-press menu
+   (Save image, select text) mustn't open over it */
+.hold-previews .art,
+.hold-previews .art img {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
 .result-count {
     margin-right: auto;
     font-size: 11px;
@@ -1017,8 +1036,10 @@ body {
     box-shadow: 0 26px 50px rgba(0, 0, 0, 0.55);
 }
 
-/* While its hover preview plays, the record spins where it sits */
+/* While its preview plays, the record slides out and spins where it sits.
+   (On a phone nothing is hovered, so it has to come out by itself.) */
 .card.is-playing .disc {
+    opacity: 1;
     animation: disc-spin 1.8s linear infinite;
 }
 
@@ -4152,6 +4173,20 @@ select optgroup option {
 }
 
 /* Checkout */
+/* Payment choices greyed out when store credit pays for everything */
+.payment-covered {
+    margin: 0 0 10px;
+    color: #cfe3a6;
+}
+
+.payment-covered[hidden] {
+    display: none;
+}
+
+#payment-fieldset.is-covered .option-card {
+    opacity: 0.45;
+}
+
 .credit-choice {
     margin: 4px 0 0;
 }
@@ -4764,4 +4799,14 @@ select optgroup option {
 
 .seller-add-preview[hidden] {
     display: none;
+}
+
+/* api.js: shown at the top of every page when app.py isn't running */
+.server-offline {
+    margin: 0;
+    padding: 10px 16px;
+    background: #7a1f1f;
+    color: #fff;
+    font-size: 0.9rem;
+    text-align: center;
 }

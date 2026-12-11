@@ -1,4 +1,4 @@
-"""Rebuild docs/venaudio-catalogue.pdf, the printable price list, from browse.html.
+"""Rebuild docs/venaudio-catalogue.pdf, the printable price list, from templates/browse.html.
 
     python tools/build_catalogue.py
 
@@ -13,7 +13,7 @@ so prices are printed as "PHP 1,450.00".
 import datetime, html, os, re
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
-SOURCE = os.path.join(ROOT, 'browse.html')
+SOURCE = os.path.join(ROOT, 'templates', 'browse.html')
 OUT = os.path.join(ROOT, 'docs', 'venaudio-catalogue.pdf')
 
 # ---------- read the cards ----------

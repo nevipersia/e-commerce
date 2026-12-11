@@ -38,16 +38,6 @@ function paymentText(payment, total) {
     return `${wallet} · ref ${payment.reference}`;
 }
 
-// Small helper: an element with a class and text. Everything shown comes
-// from localStorage (partly typed by the shopper), so it only ever goes in
-// as textContent — never innerHTML.
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-}
-
 /* ---------- Reviews ---------- */
 // Under each record of a delivered order: the review written for it, or a
 // button that opens a small form (stars + a few words). Saved by account.js.

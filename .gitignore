@@ -1,0 +1,5 @@
+# The shop's database and the key that signs sign-in cookies, both made by app.py
+venaudio.db
+secret_key.txt
+.venv/
+__pycache__/

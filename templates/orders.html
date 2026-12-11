@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}My Orders — VenAudio{% endblock %}
+{% block scripts %}
+    <script src="orders.js" defer></script>
+{% endblock %}
+{% block content %}
+
+    <main class="shop-main">
+        <section class="crate-hero">
+            <a class="back-link" href="browse.html" data-back>Back</a>
+            <p class="eyebrow">Your account</p>
+            <h1>My Orders</h1>
+            <p class="crate-sub" id="orders-sub">Everything you've ordered from the crates, newest first.</p>
+        </section>
+
+        <!-- Filled in by orders.js -->
+        <div class="orders" id="orders-list"></div>
+
+        <!-- Signed in, but nothing ordered yet -->
+        <section class="panel orders-message" id="orders-empty" hidden>
+            <h2>No orders yet</h2>
+            <p class="panel-note">When you check out, your orders show up here so you can follow them to your door.</p>
+            <a class="btn btn-primary" href="browse.html">Browse the crates</a>
+        </section>
+
+        <!-- Not signed in -->
+        <section class="panel orders-message" id="orders-guest" hidden>
+            <h2>Sign in to see your orders</h2>
+            <p class="panel-note">Orders are saved to your account. Guests' orders aren't kept.</p>
+            <a class="btn btn-primary" href="index.html?signin&amp;next=orders">Sign in</a>
+            <a class="link-button" href="index.html?signup&amp;next=orders">Create an account</a>
+        </section>
+    </main>
+{% endblock %}

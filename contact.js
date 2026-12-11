@@ -46,13 +46,15 @@ if (Number.isFinite(boxsetEdit.price)) {
     document.getElementById('bulk-price').textContent = money(boxsetEdit.price);
 }
 const boxsetLeft = stockLeft(BOXSET, qtyField.max);
-if (Number.isFinite(boxsetLeft)) {
-    qtyField.max = String(Math.max(boxsetLeft, 1));
-    document.getElementById('bulk-stock').textContent = boxsetLeft > 0 ? `${boxsetLeft} available` : 'sold out';
-    if (boxsetLeft <= 0) {
-        qtyField.disabled = true;
-        qtyField.form.querySelector('[type="submit"]').disabled = true;
-    }
+// Out of stock, marked sold out, or taken out of the shop: no bulk orders
+const boxsetUnavailable = boxsetLeft <= 0 || boxsetEdit.soldOut || boxsetEdit.hidden;
+if (Number.isFinite(boxsetLeft)) qtyField.max = String(Math.max(boxsetLeft, 1));
+if (boxsetUnavailable) {
+    document.getElementById('bulk-stock').textContent = boxsetEdit.hidden ? 'not available' : 'sold out';
+    qtyField.disabled = true;
+    qtyField.form.querySelector('[type="submit"]').disabled = true;
+} else if (Number.isFinite(boxsetLeft)) {
+    document.getElementById('bulk-stock').textContent = `${boxsetLeft} available`;
 }
 
 // The field starts at 1, but oninput hasn't fired yet — show that first

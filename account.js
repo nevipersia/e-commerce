@@ -1,50 +1,33 @@
 /* =============================================================
-ACCOUNT + SAVED BAG
+ACCOUNT, BAG, ORDERS, REVIEWS, TRADE-INS
 Shared by every page that needs to know who's signed in or
-what's in the bag. There is no server: accounts, the session
-and the bag all live in this browser's localStorage, so they
-survive moving between pages but never leave this computer.
+what's in the bag. The data lives on the shop's server (app.py,
+in SQLite); api.js has already fetched this visitor's share of
+it into STATE. Reads here come from STATE; every change goes to
+the server, which checks it and sends the new STATE back.
 
 Two kinds of account:
-  - the demo account, one click on the sign-in pop-up
+  - the demo accounts, one click on the sign-in pop-up
   - accounts people create with Sign up, which have a password
    ============================================================= */
 
-// The one mock account offered on the sign-in pop-up.
-// The address uses PSGC names (data/ph/) so checkout can prefill it;
-// `region` is the PSGC region code.
+// The one mock account offered on the sign-in pop-up. The server has the
+// same account (DEMO_ACCOUNTS in app.py); this copy fills in the tile.
 const DEMO_ACCOUNT = {
     id: 'demo-juan',
     name: 'Juan dela Cruz',
-    firstName: 'Juan',
-    lastName: 'dela Cruz',
     initials: 'JD',
-    email: 'juan.delacruz@example.com',
-    phone: '0917 123 4567',
-    address: {
-        region: '130000000',
-        province: 'Metro Manila',
-        city: 'Quezon City',
-        barangay: 'Teachers Village East',
-        postal: '1101',
-        street: 'Unit 4B, 88 Maginhawa St.',
-        landmark: 'Across the bakeshop'
-    }
+    email: 'juan.delacruz@example.com'
 };
 
 // The shop's own demo account. Its top bar shows the Seller dashboard, and
-// it's the only account that page lets in. (Client-side only — a demo, not
-// real security: anyone could edit localStorage to look like a seller.)
+// it's the only account that page lets in. The server checks the role on
+// every staff-only request.
 const DEMO_SELLER = {
     id: 'demo-seller',
-    role: 'seller',
     name: 'VenAudio Staff',
-    firstName: 'VenAudio',
-    lastName: 'Staff',
     initials: 'VS',
-    email: 'staff@venaudio.example',
-    phone: '',
-    address: null
+    email: 'staff@venaudio.example'
 };
 
 const DEMO_ACCOUNTS = [DEMO_ACCOUNT, DEMO_SELLER];
@@ -52,12 +35,8 @@ const DEMO_ACCOUNTS = [DEMO_ACCOUNT, DEMO_SELLER];
 // 2390 -> "₱2,390.00". Every page loads this file, so this is the one copy.
 const money = (n) => `₱${Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const SESSION_KEY = 'venaudio.session';
-const ACCOUNTS_KEY = 'venaudio.accounts';
-const BAG_KEY = 'venaudio.bag.php';   // renamed when prices moved to pesos, so old $ bags are dropped
-
-// localStorage can throw (private windows, blocked site data) —
-// every read and write goes through these so a failure just means
+// This browser's own preferences (Sound on/off) still live in localStorage.
+// It can throw (private windows, blocked site data) — a failure just means
 // "nothing saved" instead of a broken page.
 function readStore(key) {
     try {
@@ -76,96 +55,22 @@ function writeStore(key, value) {
     }
 }
 
-/* ---------- Passwords ---------- */
-
-// Passwords are never stored. We keep a salted PBKDF2 hash instead: the
-// browser's built-in way of turning a password into a value that can be
-// checked again later but not turned back into the password.
-const toHex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
-const fromHex = (hex) => new Uint8Array(hex.match(/../g).map((h) => parseInt(h, 16)));
-
-async function hashPassword(password, saltHex) {
-    if (!window.crypto?.subtle) {
-        throw new Error("This browser can't create accounts here. Open the site through Live Server (http://localhost).");
-    }
-    const salt = saltHex ? fromHex(saltHex) : crypto.getRandomValues(new Uint8Array(16));
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
-    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, key, 256);
-    return { salt: toHex(salt), hash: toHex(bits) };
-}
+// A copy of something in STATE, so a page changing it doesn't change STATE
+const copyOf = (value) => JSON.parse(JSON.stringify(value));
 
 /* ---------- Accounts ---------- */
 
-// Signed-up accounts as stored: { id, firstName, lastName, email, phone, address, salt, hash }
-function storedAccounts() {
-    const saved = readStore(ACCOUNTS_KEY);
-    return Array.isArray(saved) ? saved : [];
-}
-
-// What the rest of the site sees — never the salt or hash
-function profileOf(stored) {
-    return {
-        id: stored.id,
-        firstName: stored.firstName,
-        lastName: stored.lastName,
-        name: `${stored.firstName} ${stored.lastName}`,
-        initials: (stored.firstName[0] + stored.lastName[0]).toUpperCase(),
-        email: stored.email,
-        phone: stored.phone,
-        address: stored.address
-    };
-}
-
-const sameEmail = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
 // Create an account, sign it in, and return its profile.
 // Throws an Error with a message fit to show the visitor.
-// Is this email already taken — by a demo account or another signed-up one?
-// `exceptId` lets an account keep its own email when editing its details.
-function emailTaken(email, exceptId) {
-    return DEMO_ACCOUNTS.some((a) => sameEmail(a.email, email))
-        || storedAccounts().some((a) => a.id !== exceptId && sameEmail(a.email, email));
-}
-
 async function signUp({ firstName, lastName, email, phone, password }) {
-    if (emailTaken(email)) {
-        throw new Error('That email already has an account. Sign in instead.');
-    }
-
-    const { salt, hash } = await hashPassword(password);
-    const account = {
-        id: `acct-${crypto.randomUUID()}`,
-        firstName: firstName.trim(),
-        lastName: lastName.trim(),
-        email: email.trim().toLowerCase(),
-        phone: phone.trim(),
-        address: null,          // filled in after their first order
-        salt,
-        hash
-    };
-
-    writeStore(ACCOUNTS_KEY, [...storedAccounts(), account]);
-    writeStore(SESSION_KEY, account.id);
-    return profileOf(account);
+    api('POST', '/api/signup', { firstName, lastName, email, phone, password });
+    return currentAccount();
 }
 
 // Check an email and password; sign in and return the profile, or throw
 async function signInWithPassword(email, password) {
-    if (DEMO_ACCOUNTS.some((a) => sameEmail(a.email, email))) {
-        throw new Error("The demo accounts don't use a password — choose one below instead.");
-    }
-
-    const account = storedAccounts().find((a) => sameEmail(a.email, email));
-    const { hash } = account ? await hashPassword(password, account.salt) : { hash: null };
-
-    // One message for both "no such email" and "wrong password", so the form
-    // doesn't tell a stranger which emails have accounts
-    if (!account || hash !== account.hash) {
-        throw new Error("That email and password don't match an account.");
-    }
-
-    writeStore(SESSION_KEY, account.id);
-    return profileOf(account);
+    api('POST', '/api/signin', { email, password });
+    return currentAccount();
 }
 
 // Only signed-up accounts can be edited — the demo accounts are shared
@@ -174,114 +79,95 @@ const canEdit = (account) => !!account && !DEMO_ACCOUNTS.some((d) => d.id === ac
 // Change the signed-in account's name, email or phone. Throws an Error with
 // a message fit to show if the email belongs to someone else.
 function updateAccountDetails({ firstName, lastName, email, phone }) {
-    const id = readStore(SESSION_KEY);
-    const accounts = storedAccounts();
-    const account = accounts.find((a) => a.id === id);
-    if (!account) throw new Error('Only accounts you created can be edited.');
-    if (emailTaken(email, id)) throw new Error('That email already belongs to another account.');
-
-    account.firstName = firstName.trim();
-    account.lastName = lastName.trim();
-    account.email = email.trim().toLowerCase();
-    account.phone = phone.trim();
-    writeStore(ACCOUNTS_KEY, accounts);
-    return profileOf(account);
+    api('PUT', '/api/account', { firstName, lastName, email, phone });
+    return currentAccount();
 }
 
 // Remember a signed-up account's address so their next checkout fills itself in
 function saveAccountAddress(address) {
-    const id = readStore(SESSION_KEY);
-    const accounts = storedAccounts();
-    const account = accounts.find((a) => a.id === id);
-    if (!account) return;          // guests and the demo account have nothing to update
-    account.address = address;
-    writeStore(ACCOUNTS_KEY, accounts);
+    api('PUT', '/api/account/address', address);
 }
 
 /* ---------- Session ---------- */
 
 // The signed-in account, or null for a guest
 function currentAccount() {
-    const id = readStore(SESSION_KEY);
-    const demo = DEMO_ACCOUNTS.find((a) => a.id === id);
-    if (demo) return demo;
-    const account = storedAccounts().find((a) => a.id === id);
-    return account ? profileOf(account) : null;
+    return STATE.account;
 }
 
 const isSeller = (account) => account?.role === 'seller';
 
 // One click on a demo tile — the shopper demo unless told otherwise
 function signIn(account = DEMO_ACCOUNT) {
-    writeStore(SESSION_KEY, account.id);
-    return account;
+    api('POST', '/api/signin/demo', { id: account.id });
+    return currentAccount();
 }
 
 function signOut() {
-    writeStore(SESSION_KEY, null);
+    api('POST', '/api/signout');
 }
 
-/* ---------- Bag ---------- */
+/* ---------- Bag ----------
+   One bag per browser, kept by the server. Each line:
+   { key, title, artist, price, image, qty, productTitle, format, baseStock } */
 
 function loadBag() {
-    const saved = readStore(BAG_KEY);
-    return Array.isArray(saved) ? saved : [];
+    return Array.isArray(STATE.bag) ? copyOf(STATE.bag) : [];
 }
 
+// Browse saves on every redraw, so only send it when it really changed
 function saveBag(bag) {
-    writeStore(BAG_KEY, bag);
+    if (JSON.stringify(bag) === JSON.stringify(STATE.bag)) return;
+    try {
+        api('PUT', '/api/bag', { items: bag });
+        STATE.bag = copyOf(bag);
+    } catch {
+        /* server down: the banner from api.js already says so */
+    }
 }
 
 /* ---------- Orders ---------- */
 
-// Every account's past orders, newest first: { [accountId]: [order, ...] }.
-// Keyed by account id so the demo account keeps its own history too.
-// Guests' orders aren't kept — there's no account to show them under.
-const ORDERS_KEY = 'venaudio.orders';
-
+// One account's past orders, newest first
 function ordersOf(accountId) {
-    const all = readStore(ORDERS_KEY) || {};
-    return Array.isArray(all[accountId]) ? all[accountId] : [];
+    return STATE.orders.filter((o) => o.accountId === accountId);
 }
 
-// Save an order under the signed-in account. Returns false for a guest.
-// New orders start at 'processing'; the seller moves them on.
-function saveOrder(order) {
-    const account = currentAccount();
-    if (!account) return false;
-    const all = readStore(ORDERS_KEY) || {};
-    const record = {
-        ...order,
-        status: 'processing',
-        customer: { name: account.name, email: account.email }
-    };
-    all[account.id] = [record, ...ordersOf(account.id)];
-    writeStore(ORDERS_KEY, all);
-    return true;
+// Checkout, once payment worked: the server checks the crate against the
+// shop, saves the order (for guests too, so the seller sees it), takes the
+// stock, spends the credit, keeps the address if asked and empties the bag.
+// Returns { id, saved } — `saved` is false for a guest, who has no My orders.
+// Throws an Error with a message fit to show.
+function placeOrderOnServer(order, { customer, saveAddress }) {
+    const reply = api('POST', '/api/orders', { order, customer, saveAddress: saveAddress || null });
+    return { id: reply.id, saved: reply.saved };
 }
 
-// Every customer's orders in one list, newest first — for the seller.
-// Each carries `accountId` so the seller can update the right one.
+// Every order the visitor may count, newest first. Staff get every
+// customer's orders in full; everyone else just what was sold and when
+// (About's best sellers).
 function allOrders() {
-    const all = readStore(ORDERS_KEY) || {};
-    return Object.entries(all)
-        .flatMap(([accountId, orders]) => (Array.isArray(orders) ? orders : []).map((o) => ({ ...o, accountId })))
-        .sort((a, b) => new Date(b.placedAt) - new Date(a.placedAt));
+    const orders = isSeller(currentAccount()) ? STATE.orders : STATE.sales;
+    return [...orders].sort((a, b) => new Date(b.placedAt) - new Date(a.placedAt));
 }
 
 const ORDER_STATUSES = ['processing', 'shipped', 'delivered'];
 
-// The seller marks an order shipped or delivered; the time is kept so the
-// shopper's My orders page can say when it happened
+// The seller marks an order shipped or delivered; the server keeps the time
+// so the shopper's My orders page can say when it happened
 function setOrderStatus(accountId, orderId, status) {
     if (!ORDER_STATUSES.includes(status)) return;
-    const all = readStore(ORDERS_KEY) || {};
-    const order = (all[accountId] || []).find((o) => o.id === orderId);
-    if (!order) return;
-    order.status = status;
-    order[`${status}At`] = new Date().toISOString();
-    writeStore(ORDERS_KEY, all);
+    try {
+        api('PATCH', `/api/orders/${encodeURIComponent(orderId)}`, { status });
+    } catch (err) {
+        alert(err.message);
+    }
 }
+
+// Which record an order line was: "title|format" when the order saved it,
+// else "artist|shown name" (orders placed before that was kept). Used to
+// count sales per record without mixing up formats.
+const saleKey = (item) => (item.productTitle ? `${item.productTitle}|${item.format}` : `${item.artist}|${item.title}`);
 
 /* ---------- Reviews ----------
    Written on My orders once an order is delivered, one per record per
@@ -290,45 +176,43 @@ function setOrderStatus(accountId, orderId, status) {
    `product` is "title|format" (the same key catalogue.js uses); orders
    placed before it was saved only have the artist and shown name. */
 
-const REVIEWS_KEY = 'venaudio.reviews';
 const REVIEW_MAX = 500;   // characters
 
 function allReviews() {
-    const saved = readStore(REVIEWS_KEY);
-    return Array.isArray(saved) ? saved : [];
+    return STATE.reviews;
 }
+
+// "title|format" when the order line says which record it was; older
+// orders only have the artist and the shown name
+const reviewProduct = (item) => (item.productTitle ? `${item.productTitle}|${item.format}` : '');
+
+// Is review r about this order line? Same name on two formats (Gabriel
+// vinyl and CD) must stay two reviews, so the record key wins when known.
+const reviewMatches = (r, item) => (reviewProduct(item)
+    ? r.product === reviewProduct(item)
+    : r.artist === item.artist && r.name === item.title);
 
 // This account's review of one record from one order, if written
 function reviewFor(accountId, orderId, item) {
     return allReviews().find((r) => r.accountId === accountId && r.orderId === orderId
-        && r.artist === item.artist && r.name === item.title) || null;
+        && reviewMatches(r, item)) || null;
 }
 
 // Save (or replace) the signed-in account's review of a delivered record.
 // Throws an Error with a message fit to show.
 function saveReview(order, item, rating, text) {
-    const account = currentAccount();
-    if (!account) throw new Error('Sign in to write a review.');
+    if (!currentAccount()) throw new Error('Sign in to write a review.');
     if (order.status !== 'delivered') throw new Error('You can review a record once it has arrived.');
     const stars = Math.round(Number(rating));
     if (!(stars >= 1 && stars <= 5)) throw new Error('Pick from one to five stars.');
 
-    const review = {
-        id: `rev-${Date.now().toString(36)}`,
-        product: item.productTitle ? `${item.productTitle}|${item.format}` : '',
-        artist: item.artist,
-        name: item.title,
-        rating: stars,
-        text: String(text || '').trim().slice(0, REVIEW_MAX),
-        author: `${account.firstName} ${account.lastName[0].toUpperCase()}.`,
-        accountId: account.id,
+    const { id } = api('POST', '/api/reviews', {
         orderId: order.id,
-        date: new Date().toISOString()
-    };
-    const others = allReviews().filter((r) => !(r.accountId === account.id && r.orderId === order.id
-        && r.artist === item.artist && r.name === item.title));
-    writeStore(REVIEWS_KEY, [...others, review]);
-    return review;
+        item: { productTitle: item.productTitle, format: item.format, title: item.title, artist: item.artist },
+        rating: stars,
+        text: String(text || '').trim().slice(0, REVIEW_MAX)
+    });
+    return allReviews().find((r) => r.id === id);
 }
 
 // Every review of one record, newest first
@@ -339,7 +223,10 @@ function reviewsOf(key, artist, name) {
 }
 
 // 4 -> "★★★★☆"
-const starText = (rating) => '★'.repeat(rating) + '☆'.repeat(5 - rating);
+const starText = (rating) => {
+    const n = Math.min(5, Math.max(0, Math.round(Number(rating)) || 0));   // hand-edited data can't break it
+    return '★'.repeat(n) + '☆'.repeat(5 - n);
+};
 
 /* ---------- Trade-ins and store credit ----------
    Shoppers send a trade-in from Contact (photo, records, format,
@@ -350,10 +237,8 @@ const starText = (rating) => '★'.repeat(rating) + '☆'.repeat(5 - rating);
      copies, photo, estimate, offer, status, sentAt, decidedAt }
    status: 'pending' -> 'accepted' (offer = credit given) or 'declined' */
 
-const TRADEINS_KEY = 'venaudio.tradeins';
-const CREDIT_KEY = 'venaudio.credit';   // { accountId: pesos }
-
-// What a copy is worth in store credit, before its condition
+// What a copy is worth in store credit, before its condition.
+// Same figures as TRADE_VALUES / TRADE_CONDITIONS in app.py.
 const TRADE_VALUES = { 'Vinyl LP': 400, 'CD': 150, 'Boxset': 600, 'Cassette': 100 };
 const TRADE_CONDITIONS = { 'Mint': 1, 'Very Good': 0.6, 'Played to death': 0.15 };
 const TRADE_MAX_COPIES = 20;
@@ -368,62 +253,81 @@ function tradeEstimate(format, condition, copies) {
 }
 
 function allTradeIns() {
-    const saved = readStore(TRADEINS_KEY);
-    return Array.isArray(saved) ? saved : [];
+    return [...STATE.tradeins];
 }
 
 const tradeInsOf = (accountId) => allTradeIns()
     .filter((t) => t.accountId === accountId)
     .sort((a, b) => new Date(b.sentAt) - new Date(a.sentAt));
 
-// Save a new trade-in for the signed-in account. Throws an Error with a
-// message fit to show (not signed in, or the browser's storage is full).
+// Send a new trade-in for the signed-in account. Throws an Error with a
+// message fit to show (not signed in, server down, photo too big).
 function sendTradeIn({ records, format, condition, copies, photo }) {
-    const account = currentAccount();
-    if (!account) throw new Error('Sign in first — the credit goes on your account.');
-    const tradeIn = {
-        id: `TRD-${Date.now().toString(36).toUpperCase().slice(-6)}`,
-        accountId: account.id,
-        customer: { name: account.name, email: account.email },
-        records: String(records).trim().slice(0, 200),
-        format,
-        condition,
-        copies: Math.min(Math.round(Number(copies)), TRADE_MAX_COPIES),
-        photo,
-        estimate: tradeEstimate(format, condition, copies),
-        offer: null,
-        status: 'pending',
-        sentAt: new Date().toISOString()
-    };
-    writeStore(TRADEINS_KEY, [...allTradeIns(), tradeIn]);
-    if (!allTradeIns().some((t) => t.id === tradeIn.id)) {
-        throw new Error("Couldn't save it — this browser's storage is full. Try a smaller photo.");
-    }
-    return tradeIn;
+    if (!currentAccount()) throw new Error('Sign in first — the credit goes on your account.');
+    const { id } = api('POST', '/api/tradeins', { records, format, condition, copies, photo });
+    return STATE.tradeins.find((t) => t.id === id);
 }
 
-// Staff decide: accept with an offer (credited straight away) or decline
+// Staff decide: accept with an offer (credited straight away) or decline.
+// null when it was already decided (say, in another tab).
 function decideTradeIn(id, accept, offer) {
-    const all = allTradeIns();
-    const tradeIn = all.find((t) => t.id === id);
-    if (!tradeIn || tradeIn.status !== 'pending') return null;
-    tradeIn.status = accept ? 'accepted' : 'declined';
-    tradeIn.offer = accept ? Math.max(0, Math.round(Number(offer))) : null;
-    tradeIn.decidedAt = new Date().toISOString();
-    writeStore(TRADEINS_KEY, all);
-    if (accept) addCredit(tradeIn.accountId, tradeIn.offer);
-    return tradeIn;
+    try {
+        api('POST', `/api/tradeins/${encodeURIComponent(id)}/decision`,
+            { accept, offer: accept ? Math.max(0, Math.round(Number(offer))) : null });
+    } catch (err) {
+        refreshState();
+        if (!/already decided/i.test(err.message)) alert(err.message);
+        return null;
+    }
+    return STATE.tradeins.find((t) => t.id === id) || null;
 }
 
 function creditOf(accountId) {
-    const balances = readStore(CREDIT_KEY) || {};
-    return Number(balances[accountId]) || 0;
+    return Number(STATE.credit[accountId]) || 0;
 }
 
-function addCredit(accountId, amount) {
-    const balances = readStore(CREDIT_KEY) || {};
-    balances[accountId] = Math.max(0, (Number(balances[accountId]) || 0) + amount);
-    writeStore(CREDIT_KEY, balances);
+/* ---------- Small page helpers ---------- */
+
+// An element with a class and text. What's shown is partly typed by
+// shoppers, so it only ever goes in as textContent — never innerHTML.
+// (orders.js, seller.js)
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+// Show a message in a form's error box and focus the field it's about
+// (msgbox.js, profile.js)
+function showError(box, message, field) {
+    box.textContent = message;
+    box.hidden = false;
+    if (field) field.focus();
+}
+
+/* ---------- Pop-ups keep the keyboard inside ----------
+   Every pop-up is marked aria-modal, so Tab shouldn't wander into the
+   page behind it. Call from a keydown handler while the pop-up is open:
+   Tab on the last control goes to the first, Shift+Tab on the first goes
+   to the last. */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+    'textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])';
+
+function keepFocusIn(dialog, e) {
+    if (e.key !== 'Tab') return;
+    const items = [...dialog.querySelectorAll(FOCUSABLE)].filter((el) => el.getClientRects().length);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = dialog.contains(document.activeElement);
+    if (e.shiftKey && (document.activeElement === first || !inside)) {
+        e.preventDefault();
+        last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault();
+        first.focus();
+    }
 }
 
 /* ---------- Top bar account chip ---------- */

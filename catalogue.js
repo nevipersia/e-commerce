@@ -1,29 +1,37 @@
 /* =============================================================
    CATALOGUE CHANGES
    The records in browse.html are the shop's base catalogue. The
-   seller's changes from the dashboard live in localStorage on top:
+   seller's changes from the dashboard are kept by the server on top
+   (products / product_edits in the database):
      edits  — per record: a new price, sold out, hidden, or the stock left
      added  — whole new records, with their picture as a data: URL
    On the Browse page these are applied to the grid before
    browse.js reads the cards, so filters, sorting and the bag all
-   see the changed shop. Needs account.js (readStore/writeStore).
+   see the changed shop. Needs api.js (STATE) and account.js.
    ============================================================= */
-
-const CATALOGUE_KEY = 'venaudio.catalogue';
 
 // Title + format identifies a record — "Gabriel" exists on vinyl and on CD
 const productKey = (title, format) => `${title}|${format}`;
 
+// A copy, so a page changing it can't change STATE behind the server's back
 function catalogueChanges() {
-    const saved = readStore(CATALOGUE_KEY);
-    return {
-        edits: saved && typeof saved.edits === 'object' ? saved.edits : {},
-        added: saved && Array.isArray(saved.added) ? saved.added : []
-    };
+    return copyOf(STATE.catalogue);
 }
 
-function saveCatalogueChanges(changes) {
-    writeStore(CATALOGUE_KEY, changes);
+// The seller's three changes. Each throws an Error fit to show.
+// Change one record's price, stock, sold out or hidden flag
+function editProduct(key, change) {
+    api('PATCH', `/api/catalogue/${encodeURIComponent(key)}`, change);
+}
+
+// A new record from the dashboard's Add form
+function addProduct(product) {
+    api('POST', '/api/catalogue', product);
+}
+
+// Only records added on the dashboard can be removed
+function removeProduct(key) {
+    api('DELETE', `/api/catalogue/${encodeURIComponent(key)}`);
 }
 
 /* ---------- Stock ----------
@@ -40,27 +48,15 @@ function stockFrom(edit, startingStock) {
     return Number.isFinite(start) ? start : Infinity;
 }
 
-const stockLeft = (key, startingStock) => stockFrom(catalogueChanges().edits[key], startingStock);
-
-// After a paid order: take what was bought off each record's stock
-function takeStock(items) {
-    const changes = catalogueChanges();
-    items.forEach((item) => {
-        if (!item.productTitle) return;
-        const key = productKey(item.productTitle, item.format);
-        const left = stockFrom(changes.edits[key], item.baseStock);
-        if (!Number.isFinite(left)) return;
-        changes.edits[key] = { ...changes.edits[key], stock: Math.max(0, left - item.qty) };
-    });
-    saveCatalogueChanges(changes);
-}
+// The server takes stock off when an order is placed (place_order in app.py)
+const stockLeft = (key, startingStock) => stockFrom(STATE.catalogue.edits[key], startingStock);
 
 // Only pictures the dashboard made itself (resized into a data: URL) are
 // trusted as an added record's image
 const safeImage = (src) => (typeof src === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(src) ? src : '');
 
 // Shrink a picture the visitor chose to a 600px JPEG data: URL, small
-// enough to keep in localStorage. Used for records the seller adds and
+// enough to send to the server. Used for records the seller adds and
 // for trade-in photos.
 function resizeImage(file) {
     return new Promise((resolve, reject) => {
