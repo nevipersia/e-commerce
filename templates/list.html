@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Database — VenAudio{% endblock %}
+{% block content %}
+
+<main class="shop-main db-list">
+    <p>Times are Philippine time.</p>
+
+    {% for t in tables %}
+    <h2 id="{{ t.name }}">{{ t.name }} <small>({{ t.file }})</small></h2>
+    <table>
+        <tr>
+            {% for c in t.columns %}<th>{{ c }}</th>{% endfor %}
+        </tr>
+        {% for row in t.rows -%}
+        <tr>
+            {% for c in t.columns %}
+            {% if t.name == "accounts" and c == "role" and row["id"] not in locked %}
+            <td>
+                <form class="role-form" method="post" action="/list/accounts/{{ row['id'] }}/role">
+                    <select name="role" aria-label="Role for {{ row['email'] }}">
+                        <option value="shopper"{% if row[c] == "shopper" %} selected{% endif %}>shopper</option>
+                        <option value="seller"{% if row[c] == "seller" %} selected{% endif %}>seller (staff)</option>
+                    </select>
+                    <button type="submit">Save</button>
+                </form>
+            </td>
+            {% elif c.endswith("_at") and row[c] %}<td>{{ row[c]|ph_time }}</td>
+            {% else %}<td>{{ row[c] if row[c] is not none }}</td>{% endif %}
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </table>
+    {% endfor %}
+</main>
+{% endblock %}

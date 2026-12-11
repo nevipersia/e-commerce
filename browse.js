@@ -14,6 +14,7 @@ const cards = Array.from(grid.querySelectorAll('.card'));   // every record, fil
 const chips = Array.from(document.querySelectorAll('.chips .chip')); // the All / Vinyl / CD buttons
 const searchInput = document.getElementById('search');
 const sortSelect = document.getElementById('sort');
+const sortFace = document.getElementById('sort-face');
 const resultCount = document.getElementById('result-count');
 const emptyNote = document.getElementById('empty');
 
@@ -38,7 +39,9 @@ new ResizeObserver(measureTopbar).observe(topbar); // and again whenever it chan
 // (.is-stuck in style.css). While it sits under the title it stays clear.
 const toolbar = document.querySelector('.toolbar');
 function updateStuck() {
-    const stuck = toolbar.getBoundingClientRect().top <= topbar.offsetHeight + 1;
+    // Phones let the bar scroll away (style.css), so it's never stuck there
+    const stuck = getComputedStyle(toolbar).position === 'sticky'
+        && toolbar.getBoundingClientRect().top <= topbar.offsetHeight + 1;
     toolbar.classList.toggle('is-stuck', stuck);
 }
 window.addEventListener('scroll', updateStuck, { passive: true });
@@ -69,6 +72,9 @@ function matches(card) {
 // re-appending all of them in order is enough to reshuffle.
 function sortCards() {
     const mode = sortSelect.value;
+    // On touch screens the pill shows this short label, small, over an
+    // invisible 16px menu (16px stops iPhones zooming in when it's tapped)
+    sortFace.textContent = sortSelect.selectedOptions[0].dataset.short;
 
     const sorted = cards.slice().sort((a, b) => {
         switch (mode) {
@@ -786,8 +792,8 @@ window.addEventListener('hashchange', () => {
 // Resting the mouse on a record plays 30 seconds of its featured song
 // (data-preview, Apple's preview clip of data-song). Silent until the
 // visitor turns Sound on — browsers won't play audio before a click
-// anyway. Touch screens can't hover, so there a press and hold plays
-// it instead (setUpHoldPreviews, below).
+// anyway. Touch screens can't hover, so there a tap stands in for it
+// (setUpTapPreviews, below).
 const SOUND_KEY = 'venaudio.sound';
 const PREVIEW_VOLUME = 0.5;
 const HOVER_DELAY = 400;   // ms of resting on a card before it plays, so sweeping past stays quiet
@@ -829,7 +835,11 @@ function startPreview(card) {
     preview.volume = 0;
     preview.play()
         .then(() => {
-            if (playingCard !== card) return;
+            // Stopped while it was still loading: iPhones can start it anyway
+            if (playingCard !== card) {
+                if (!playingCard) preview.pause();
+                return;
+            }
             card.classList.add('is-playing');   // spins its disc
             fadeTo(PREVIEW_VOLUME);
         })
@@ -839,12 +849,18 @@ function startPreview(card) {
         });
 }
 
-function stopPreview() {
+// Fades out by default. fade = false stops it at once (phones: iPhones can't
+// fade, and a tap to stop should sound like one).
+function stopPreview(fade = true) {
     clearTimeout(hoverTimer);
-    if (!playingCard) return;
-    playingCard.classList.remove('is-playing');
+    document.querySelectorAll('.card.is-playing').forEach((c) => c.classList.remove('is-playing'));
     playingCard = null;
-    fadeTo(0, () => preview.pause());
+    if (fade && !preview.paused) {
+        fadeTo(0, () => preview.pause());
+    } else {
+        clearInterval(fadeTimer);
+        preview.pause();   // even if it hasn't started yet, so it never starts late
+    }
 }
 
 function setSound(on) {
@@ -874,6 +890,8 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     grid.addEventListener('pointerover', (e) => {
         const card = e.target.closest('.card');
         if (card === hoverCard) return;      // still inside the same record
+        if (hoverCard) hoverCard.classList.remove('is-hovered');
+        if (card) card.classList.add('is-hovered');   // style.css: the hover look
         hoverCard = card;
         clearTimeout(hoverTimer);
         if (card && soundOn) hoverTimer = setTimeout(() => startPreview(card), HOVER_DELAY);
@@ -881,112 +899,74 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
 
     grid.addEventListener('pointerout', (e) => {
         if (!hoverCard || hoverCard.contains(e.relatedTarget)) return;
+        hoverCard.classList.remove('is-hovered');
         hoverCard = null;
         stopPreview();
     });
 } else {
-    setUpHoldPreviews();
+    setUpTapPreviews();
 }
 
-/* ---------- Press-and-hold previews (phones and tablets) ----------
-   No hover on a touch screen, so: press and hold a sleeve to hear its
-   song, let go to stop. Holding is asking, so there's no Sound switch.
-   A quick tap still opens the record, and a swipe still scrolls. */
-function setUpHoldPreviews() {
-    const HOLD_DELAY = 350;   // ms: shorter than the phone's own long-press menu
-    const MOVE_LIMIT = 10;    // px a finger may drift before it counts as a scroll
+/* ---------- Tap previews (phones and tablets) ----------
+   No hover on a touch screen, so a tap on a sleeve does what resting the
+   mouse on it does: the record slides out and its song plays. Tap it again
+   (or tap anywhere else) to put it back. Double-tap a sleeve to open it.
+   Tapping is asking, so there's no Sound switch. */
+function setUpTapPreviews() {
+    const DOUBLE_TAP = 300;   // ms between two taps that make a double tap
 
     // The Sound switch makes way for a hint saying how it works here
     const hint = document.createElement('p');
-    hint.className = 'hold-hint';
-    hint.textContent = 'Hold a cover to listen';
+    hint.className = 'tap-hint';
+    // Two halves, so a narrow screen breaks the line between them, not mid-phrase
+    hint.innerHTML = '<span>Tap to listen ·</span> <span>double-tap to open</span>';
     soundToggle.replaceWith(hint);
-    document.documentElement.classList.add('hold-previews');   // style.css: no image menu on hold
+    document.documentElement.classList.add('tap-previews');   // style.css: no double-tap zoom
 
-    let hold = null;          // { card, x, y, timer, started } while a finger is down
-    let swallowClick = false; // the tap that ends a hold mustn't also open the record
+    let tappedCard = null;    // the card that's "hovered" now
+    let lastTap = null;       // { card, time } of the last tap on a sleeve
 
-    // Phones only let a page start sound from a tap. The very first tap
-    // anywhere plays a split second of silence through the preview player,
-    // which lets it play songs later on its own.
-    let unlocked = false;
-    preview.addEventListener('playing', () => {
-        unlocked = true;
-        hint.textContent = 'Hold a cover to listen';
-    });
-    function unlock() {
-        if (unlocked || !preview.paused) return;   // already allowed, or a song is playing
-        const n = 400;
-        const wav = new DataView(new ArrayBuffer(44 + n));
-        [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([at, tag]) =>
-            [...tag].forEach((ch, i) => wav.setUint8(at + i, ch.charCodeAt(0))));
-        wav.setUint32(4, 36 + n, true);
-        wav.setUint32(16, 16, true);      // format block size
-        wav.setUint16(20, 1, true);       // plain PCM
-        wav.setUint16(22, 1, true);       // mono
-        wav.setUint32(24, 8000, true);    // samples a second
-        wav.setUint32(28, 8000, true);    // bytes a second
-        wav.setUint16(32, 1, true);       // bytes a sample
-        wav.setUint16(34, 8, true);       // bits a sample
-        wav.setUint32(40, n, true);
-        for (let i = 0; i < n; i++) wav.setUint8(44 + i, 128);   // 128 = silence in 8-bit
-        const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
-        preview.src = url;
-        preview.play().then(() => {
-            unlocked = true;
-            if (!playingCard) preview.pause();
-            URL.revokeObjectURL(url);
-        }).catch(() => URL.revokeObjectURL(url));
-    }
-    document.addEventListener('pointerup', unlock);
-
-    function endHold() {
-        if (!hold) return;
-        clearTimeout(hold.timer);
-        if (hold.started) stopPreview();
-        hold = null;
+    function unhover() {
+        if (!tappedCard) return;
+        tappedCard.classList.remove('is-hovered');
+        tappedCard = null;
+        stopPreview(false);   // at once, whatever state the player is in
     }
 
-    grid.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'mouse' || !e.isPrimary) return;
-        const art = e.target.closest('.art');
-        if (!art || e.target.closest('button')) return;   // the View button stays a button
-        endHold();
-        swallowClick = false;
-        const card = art.closest('.card');
-        hold = { card, x: e.clientX, y: e.clientY, started: false };
-        hold.timer = setTimeout(() => {
-            if (!hold || !card.dataset.preview) return;
-            hold.started = true;
-            swallowClick = true;
-            startPreview(card);
-            if (navigator.vibrate) navigator.vibrate(15);   // a small buzz on Android
-            // Refused because nothing was tapped yet this visit: say what to do
-            setTimeout(() => {
-                if (!unlocked && playingCard !== card) hint.textContent = 'Tap once, then hold a cover to listen';
-            }, 600);
-        }, HOLD_DELAY);
-    });
+    function hover(card) {
+        unhover();
+        tappedCard = card;
+        card.classList.add('is-hovered');
+        startPreview(card);   // inside the tap, so the phone allows the sound
+    }
 
-    grid.addEventListener('pointermove', (e) => {
-        if (hold && !hold.started && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > MOVE_LIMIT) endHold();
-    });
-
-    // Letting go, or the browser taking the touch over to scroll
-    window.addEventListener('pointerup', endHold);
-    window.addEventListener('pointercancel', endHold);
-
-    // Long presses on pictures open the phone's own Save image menu — not here
-    grid.addEventListener('contextmenu', (e) => {
-        if (e.target.closest('.art')) e.preventDefault();
-    });
-
+    // Before the grid's own click handler, which would open the record
     grid.addEventListener('click', (e) => {
-        if (!swallowClick) return;
-        swallowClick = false;
+        const art = e.target.closest('.art');
+        // Taps pass through the View button (style.css), so a click on it
+        // came from a keyboard or screen reader: let it open the record
+        if (!art || e.target.closest('button')) return;
         e.stopPropagation();
         e.preventDefault();
-    }, true);   // before the grid's own click opens the record
+        const card = art.closest('.card');
+        const now = Date.now();
+
+        if (lastTap && lastTap.card === card && now - lastTap.time < DOUBLE_TAP) {
+            lastTap = null;
+            unhover();
+            openViewer(card);
+            return;
+        }
+        lastTap = { card, time: now };
+        if (card === tappedCard) unhover();
+        else hover(card);
+    }, true);
+
+    // A tap anywhere outside the record puts it back, like the mouse leaving,
+    // and so does opening it from its title
+    document.addEventListener('click', (e) => {
+        if (tappedCard && (!tappedCard.contains(e.target) || e.target.closest('.title'))) unhover();
+    });
 }
 
 // First paint

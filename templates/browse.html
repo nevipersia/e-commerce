@@ -45,11 +45,13 @@
                 </button>
                 <label class="sort">
                     <span class="visually-hidden">Sort records</span>
+                    <!-- Touch screens only: what the pill shows (style.css, browse.js) -->
+                    <span class="sort-face" id="sort-face" aria-hidden="true">Featured</span>
                     <select id="sort">
-                        <option value="featured">Featured</option>
-                        <option value="price-asc">Price — low to high</option>
-                        <option value="price-desc">Price — high to low</option>
-                        <option value="title">Title A–Z</option>
+                        <option value="featured" data-short="Featured">Featured</option>
+                        <option value="price-asc" data-short="Price ↑">Price — low to high</option>
+                        <option value="price-desc" data-short="Price ↓">Price — high to low</option>
+                        <option value="title" data-short="Title A–Z">Title A–Z</option>
                     </select>
                 </label>
             </div>

@@ -3,7 +3,7 @@
 Run it with:   python app.py      then open http://localhost:5000
 
 Laid out like the CoffeeShop-WebApp: first the functions that save to and
-read from the database (venaudio.db, next to this file), then the tables,
+read from the database (the .db files in db/, next to this file), then the tables,
 then the Flask app and its routes.
 
 The pages are plain HTML, CSS and JS. Every page loads api.js, which asks
@@ -12,7 +12,6 @@ own /api/ route, which checks it, saves it and sends the new state back.
 """
 
 import json
-import os
 import re
 import secrets
 import sqlite3
@@ -21,14 +20,22 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory, session
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 ROOT = Path(__file__).resolve().parent
 
-# The full path, so the database is always this one, whichever folder
-# VS Code (or a terminal) happens to start app.py from
-DB_FILE = ROOT / "venaudio.db"
+# The database is split into one file per part of the shop, all in db/.
+# Full paths, so they're always these files, whichever folder VS Code
+# (or a terminal) happens to start app.py from.
+DB_DIR = ROOT / "db"
+DB_FILES = {
+    "accounts": DB_DIR / "accounts.db",   # accounts
+    "products": DB_DIR / "products.db",   # products, product_edits
+    "orders":   DB_DIR / "orders.db",     # bags, orders, order_items
+    "reviews":  DB_DIR / "reviews.db",    # reviews
+    "tradeins": DB_DIR / "tradeins.db",   # tradeins
+}
 
 
 def now():
@@ -42,9 +49,21 @@ def short_id(prefix):
 # ================================================================ talking to the database
 # The CoffeeShop's connect / cursor / execute / commit steps, written once.
 
+def connect():
+    """Open all the database files as one. accounts.db is opened first and the
+    others are attached to it, so a query can use tables from any file, and a
+    save that changes several files (like placing an order) still happens all
+    at once or not at all."""
+    con = sqlite3.connect(DB_FILES["accounts"])
+    for name, path in DB_FILES.items():
+        if name != "accounts":
+            con.execute(f"ATTACH DATABASE ? AS {name};", (str(path),))
+    return con
+
+
 def query(sql, params=()):
     """Run a SELECT and return its rows. Each row reads like a dict: row["email"]."""
-    con = sqlite3.connect(DB_FILE)
+    con = connect()
     con.row_factory = sqlite3.Row
     cur = con.cursor()
     cur.execute(sql, params)
@@ -62,7 +81,7 @@ def query_one(sql, params=()):
 def run(*statements):
     """Run one or more changes, each an (sql, params) pair, and save them together,
     so they either all happen or none do. Returns how many rows the last one changed."""
-    con = sqlite3.connect(DB_FILE)
+    con = connect()
     cur = con.cursor()
     for sql, params in statements:
         cur.execute(sql, params)
@@ -91,6 +110,10 @@ def save_account(account):
 def update_account_details(account_id, details):
     run(("UPDATE accounts SET first_name = ?, last_name = ?, email = ?, phone = ? WHERE id = ?;",
          (details["first_name"], details["last_name"], details["email"], details["phone"], account_id)))
+
+
+def set_account_role(account_id, role):
+    run(("UPDATE accounts SET role = ? WHERE id = ?;", (role, account_id)))
 
 
 def save_account_address(account_id, address):
@@ -276,6 +299,23 @@ def decide_tradein(tradein, accept, offer):
         run(decision)
 
 
+# ================================================================ the whole database (the /list page)
+
+# The tables /list shows, in this order, and the file each is kept in. Table
+# names can't be ? parameters, so only names from this list ever go into the SQL.
+LIST_TABLES = {"orders": "orders", "order_items": "orders", "accounts": "accounts",
+               "bags": "orders", "products": "products", "product_edits": "products",
+               "reviews": "reviews", "tradeins": "tradeins"}
+HIDDEN_COLUMNS = {"password_hash"}     # never shown, even to staff
+
+
+def get_table(name):
+    """One table's column names and rows, newest first."""
+    columns = [c["name"] for c in query(f"PRAGMA table_info({name});") if c["name"] not in HIDDEN_COLUMNS]
+    rows = query(f"SELECT {', '.join(columns)} FROM {name} ORDER BY rowid DESC;")
+    return {"name": name, "file": DB_FILES[LIST_TABLES[name]].name, "columns": columns, "rows": rows}
+
+
 # ================================================================ the base catalogue
 
 class CardReader(HTMLParser):
@@ -331,8 +371,12 @@ DEMO_IDS = {a["id"] for a in DEMO_ACCOUNTS}
 # Made when app.py starts, like the CoffeeShop's orders table. Every one
 # is "IF NOT EXISTS", so starting again never loses anything.
 # Money is whole pesos; times are ISO 8601 strings in UTC.
+# "products.products" means the products table in products.db; tables with no
+# file in front go in accounts.db. A table can't point at another file's
+# table with REFERENCES, so those links are noted in comments instead.
 
-con = sqlite3.connect(DB_FILE)
+DB_DIR.mkdir(exist_ok=True)
+con = connect()
 cur = con.cursor()
 
 # Shoppers and staff. The two demo accounts have no password.
@@ -350,7 +394,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS accounts(
 );""")
 
 # One bag per browser (the visitor id kept in the session cookie)
-cur.execute("""CREATE TABLE IF NOT EXISTS bags(
+cur.execute("""CREATE TABLE IF NOT EXISTS orders.bags(
     visitor    TEXT PRIMARY KEY,
     items      TEXT NOT NULL,                          -- JSON list of bag lines
     updated_at TEXT NOT NULL
@@ -358,7 +402,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS bags(
 
 # Every record the shop sells: the Browse page's cards (added = 0), copied in
 # below, and the ones the seller adds on the dashboard (added = 1)
-cur.execute("""CREATE TABLE IF NOT EXISTS products(
+cur.execute("""CREATE TABLE IF NOT EXISTS products.products(
     key         TEXT PRIMARY KEY,                      -- "title|format"
     title       TEXT NOT NULL,
     artist      TEXT NOT NULL,
@@ -375,7 +419,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS products(
 );""")
 
 # The seller's changes to a record, and what's left in stock
-cur.execute("""CREATE TABLE IF NOT EXISTS product_edits(
+cur.execute("""CREATE TABLE IF NOT EXISTS products.product_edits(
     key      TEXT PRIMARY KEY,
     price    INTEGER,
     sold_out INTEGER NOT NULL DEFAULT 0,
@@ -383,9 +427,9 @@ cur.execute("""CREATE TABLE IF NOT EXISTS product_edits(
     stock    INTEGER                                   -- left now; NULL = still the starting stock
 );""")
 
-cur.execute("""CREATE TABLE IF NOT EXISTS orders(
+cur.execute("""CREATE TABLE IF NOT EXISTS orders.orders(
     id                TEXT PRIMARY KEY,                -- "VND-XXXXXX"
-    account_id        TEXT REFERENCES accounts(id),    -- NULL for a guest
+    account_id        TEXT,                            -- accounts.id; NULL for a guest
     customer_name     TEXT NOT NULL,
     customer_email    TEXT NOT NULL DEFAULT '',
     placed_at         TEXT NOT NULL,
@@ -404,7 +448,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS orders(
     delivered_at      TEXT
 );""")
 
-cur.execute("""CREATE TABLE IF NOT EXISTS order_items(
+cur.execute("""CREATE TABLE IF NOT EXISTS orders.order_items(
     order_id      TEXT NOT NULL REFERENCES orders(id),
     line          INTEGER NOT NULL,
     product_title TEXT,
@@ -417,7 +461,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS order_items(
     PRIMARY KEY (order_id, line)
 );""")
 
-cur.execute("""CREATE TABLE IF NOT EXISTS reviews(
+cur.execute("""CREATE TABLE IF NOT EXISTS reviews.reviews(
     id         TEXT PRIMARY KEY,
     product    TEXT NOT NULL DEFAULT '',               -- "title|format", '' for old orders
     artist     TEXT NOT NULL,
@@ -425,14 +469,14 @@ cur.execute("""CREATE TABLE IF NOT EXISTS reviews(
     rating     INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
     text       TEXT NOT NULL DEFAULT '',
     author     TEXT NOT NULL,
-    account_id TEXT NOT NULL REFERENCES accounts(id),
-    order_id   TEXT NOT NULL REFERENCES orders(id),
+    account_id TEXT NOT NULL,                          -- accounts.id
+    order_id   TEXT NOT NULL,                          -- orders.id
     date       TEXT NOT NULL
 );""")
 
-cur.execute("""CREATE TABLE IF NOT EXISTS tradeins(
+cur.execute("""CREATE TABLE IF NOT EXISTS tradeins.tradeins(
     id             TEXT PRIMARY KEY,                   -- "TRD-XXXXXX"
-    account_id     TEXT NOT NULL REFERENCES accounts(id),
+    account_id     TEXT NOT NULL,                      -- accounts.id
     customer_name  TEXT NOT NULL,
     customer_email TEXT NOT NULL,
     records        TEXT NOT NULL,
@@ -1097,13 +1141,54 @@ def page(name):
     return response
 
 
+# ----- the database as tables (staff only), like CoffeeShop's /list
+
+PH_TIME = timezone(timedelta(hours=8))   # the Philippines has no daylight saving
+
+
+@app.template_filter("ph_time")
+def ph_time(value):
+    """2026-12-11T19:51:50.393Z (UTC, as saved) -> 12 Dec 2026, 3:51:50 am (Philippine time)."""
+    when = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(PH_TIME)
+    return f"{when.day} {when:%b %Y}, {when.hour % 12 or 12}:{when:%M:%S} {'am' if when.hour < 12 else 'pm'}"
+
+
+@app.get("/list")
+def list_page():
+    account = current_account()
+    if account is None or account["role"] != "seller":
+        abort(403)
+    tables = [get_table(name) for name in LIST_TABLES]
+    # Accounts whose role can't be changed here: your own (so you can't lock
+    # yourself out) and the two demo accounts (the shop needs both)
+    locked = DEMO_IDS | {account["id"]}
+    return render_template("list.html", page="list", tables=tables, locked=locked)
+
+
+ROLES = ("shopper", "seller")
+
+
+@app.post("/list/accounts/<account_id>/role")
+def change_role(account_id):
+    """The role dropdown on /list. A plain form, like CoffeeShop's order form."""
+    account = current_account()
+    if account is None or account["role"] != "seller":
+        abort(403)
+    role = request.form.get("role")
+    if (role not in ROLES or account_id in DEMO_IDS or account_id == account["id"]
+            or get_account(account_id) is None):
+        abort(400)
+    set_account_role(account_id, role)
+    return redirect("/list#accounts")
+
+
 # ----- the site's own files (CSS, JS, pictures, sound, data)
 
 # Only these kinds of file are served, and nothing from the private folders,
-# so venaudio.db, secret_key.txt, this file and the git history stay off the web.
+# so the db/ files, secret_key.txt, this file and the git history stay off the web.
 PUBLIC_TYPES = {".css", ".js", ".json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
                 ".ico", ".mp3", ".mp4", ".webm", ".ogg", ".pdf", ".woff", ".woff2"}
-PRIVATE_DIRS = {"templates", "tools", ".venv", "__pycache__"}
+PRIVATE_DIRS = {"db", "templates", "tools", ".venv", "__pycache__"}
 
 
 @app.get("/<path:path>")
@@ -1120,25 +1205,5 @@ def site_file(path):
 
 # ================================================================ start
 
-def wifi_address():
-    """This PC's address on the local network (e.g. 192.168.1.23), or None.
-    Connecting a UDP socket sends nothing; it only asks Windows which network
-    card it would use, and so which address the other devices can reach."""
-    import socket
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))
-            return s.getsockname()[0]
-    except OSError:
-        return None
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    # 0.0.0.0 lets phones and laptops on the same wifi open the shop too.
-    # Set HOST=127.0.0.1 to keep it to this PC only (say, on public wifi).
-    host = os.environ.get("HOST", "0.0.0.0")
-    print(f"VenAudio is running at http://localhost:{port}  (Ctrl+C to stop)")
-    if host == "0.0.0.0" and wifi_address():
-        print(f"On other devices on this wifi, open http://{wifi_address()}:{port}")
-    app.run(host=host, port=port, debug=os.environ.get("FLASK_DEBUG") == "1")
+    app.run(debug=True, host="0.0.0.0")

@@ -724,6 +724,10 @@ body {
     color: rgba(239, 236, 231, 0.75);
 }
 
+.crate-sub a {
+    color: var(--cream);
+}
+
 /* ---------- Toolbar ---------- */
 /* The second row of the header. It sits under the hero at first, then
    sticks directly beneath the top bar. --topbar-h is the top bar's real
@@ -855,8 +859,13 @@ body {
     display: inline;
 }
 
-/* Touch screens: the Sound switch becomes this hint (browse.js, setUpHoldPreviews) */
-.hold-hint {
+/* Touch screens: the Sound switch becomes this hint (browse.js, setUpTapPreviews).
+   Each half stays whole, so it only ever breaks after "Tap to listen ·" */
+.tap-hint span {
+    white-space: nowrap;
+}
+
+.tap-hint {
     margin: 0;
     font-size: 11px;
     letter-spacing: 0.2em;
@@ -864,14 +873,24 @@ body {
     color: rgba(239, 236, 231, 0.75);
 }
 
-/* Holding a sleeve plays its song, so the phone's own long-press menu
-   (Save image, select text) mustn't open over it */
-.hold-previews .art,
-.hold-previews .art img {
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-user-drag: none;
+/* Touch screens: tapping a sleeve plays it and double-tapping opens it,
+   so a double tap there mustn't also zoom the page, or flash grey */
+.tap-previews .art {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* There the whole sleeve answers taps, so the View button lets them through
+   (taps on it were opening the record instead of stopping the song) and
+   stays hidden. A keyboard or screen reader can still reach and use it. */
+.tap-previews .view {
+    pointer-events: none;
+}
+
+/* On every card, not only the tapped one: with Reduce Motion on, a rule
+   further down shows View on all of them, and here it can't be tapped */
+.tap-previews .card:not(:has(:focus-visible)) .view {
+    opacity: 0;
 }
 
 .result-count {
@@ -920,6 +939,47 @@ body {
     }
 }
 
+/* Touch screens: menus need 16px text or iPhones zoom in when they're tapped,
+   and 16px capitals made this pill far too big. So the pill is drawn by
+   .sort-face at the usual small size, and the real menu lies over it,
+   invisible, the same size, catching the tap. */
+.sort-face {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    .toolbar .sort {
+        position: relative;
+        display: inline-flex;
+    }
+    .sort-face {
+        display: inline-flex;
+        align-items: center;
+        width: 132px;              /* one size, whichever choice it shows */
+        height: 32px;
+        padding: 0 38px 0 18px;
+        border: 1px solid rgba(248, 206, 151, 0.3);
+        border-radius: 999px;
+        background: var(--chevron) no-repeat right 15px center;
+        color: rgba(239, 236, 231, 0.78);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+    .toolbar .sort select {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0;
+    }
+    .toolbar .sort:has(select:focus-visible) .sort-face {
+        border-color: var(--cream);
+        color: var(--cream);
+    }
+}
+
 /* ---------- Grid ---------- */
 .grid {
     display: grid;
@@ -940,7 +1000,7 @@ body {
    cards — :has(:focus-visible), not :focus-within, because a mouse click (or
    focus handed back when the viewer closes) also focuses the button, and the
    card would stay stuck in its hover look after the mouse had left. */
-.card:hover,
+.card.is-hovered,
 .card:has(:focus-visible) {
     z-index: 3;
 }
@@ -983,7 +1043,7 @@ body {
     opacity: 0;
 }
 
-.card:hover .art img.art-alt,
+.card.is-hovered .art img.art-alt,
 .card:has(:focus-visible) .art img.art-alt {
     opacity: 1;
 }
@@ -1025,12 +1085,12 @@ body {
     transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
 }
 
-.card:hover .art,
+.card.is-hovered .art,
 .card:has(:focus-visible) .art {
     transform: translateY(-8px);
 }
 
-.card:hover .art img,
+.card.is-hovered .art img,
 .card:has(:focus-visible) .art img {
     border-color: rgba(248, 206, 151, 0.4);
     box-shadow: 0 26px 50px rgba(0, 0, 0, 0.55);
@@ -1048,7 +1108,7 @@ body {
     to   { transform: translate(30%, -50%) scale(1) rotate(382deg); }
 }
 
-.card:hover .disc,
+.card.is-hovered .disc,
 .card:has(:focus-visible) .disc {
     opacity: 1;
     transform: translate(30%, -50%) scale(1) rotate(22deg);
@@ -1483,7 +1543,7 @@ body {
                 background-color 0.25s ease, color 0.25s ease;
 }
 
-.card:hover .view,
+.card.is-hovered .view,
 .card:has(:focus-visible) .view {
     opacity: 1;
     transform: translate(-50%, 0);
@@ -4809,4 +4869,187 @@ select optgroup option {
     color: #fff;
     font-size: 0.9rem;
     text-align: center;
+}
+
+/* ---------- Database page (/list, staff only) ---------- */
+
+.db-list {
+    overflow-x: auto;
+    color: var(--bone);
+}
+
+.db-list h2,
+.db-list th {
+    color: var(--cream);
+}
+
+/* Saving a role comes back to #accounts: keep its heading clear of the header */
+.db-list h2 {
+    scroll-margin-top: 110px;
+}
+
+.db-list table {
+    margin: 8px 0 40px;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+/* The role dropdown and Save button in the accounts table */
+.role-form {
+    display: flex;
+    gap: 6px;
+}
+
+.role-form select,
+.role-form button {
+    width: auto;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid rgba(248, 206, 151, 0.35);
+    border-radius: 6px;
+    background: rgba(28, 20, 7, 0.6);
+    color: var(--bone);
+    font: inherit;
+    font-size: 13px;
+}
+
+.role-form button {
+    color: var(--cream);
+    cursor: pointer;
+}
+
+.role-form button:hover,
+.role-form button:focus-visible {
+    background: var(--cream);
+    color: var(--ink);
+}
+
+.db-list th,
+.db-list td {
+    padding: 6px 10px;
+    border-bottom: 1px solid rgba(248, 206, 151, 0.15);
+    text-align: left;
+    vertical-align: top;
+}
+
+/* =====================================================================
+   PHONES AND TOUCH SCREENS
+   Kept together here, after everything else, so these win.
+   ===================================================================== */
+
+/* "Click" on a computer, "Tap" on a phone (the landing page's hint) */
+.on-touch { display: none; }
+
+@media (hover: none) {
+    .on-mouse { display: none; }
+    .on-touch { display: inline; }
+}
+
+/* iPhones zoom into any form box whose text is under 16px, and stay
+   zoomed in. 16px on touch screens stops that. */
+@media (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+        font-size: 16px !important;
+    }
+}
+
+/* Browse: smaller cards from tablet width down, so a 600px screen shows
+   two or three a row instead of one huge one */
+@media (max-width: 760px) {
+    .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
+
+@media (max-width: 560px) {
+    /* Staff get a fourth link (Dashboard); tighter spacing keeps all four
+       on the screen, and the row scrolls sideways if it ever can't */
+    .topnav {
+        gap: 16px;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .topnav a { letter-spacing: 0.12em; white-space: nowrap; }
+
+    /* Browse: the filters scroll sideways in one row instead of wrapping
+       onto two, and the bar scrolls away with the page instead of pinning
+       under the header, where it covered almost half a phone's screen */
+    .toolbar {
+        position: static;
+        gap: 12px;
+        margin-bottom: 24px;
+    }
+    .chips {
+        flex: 1 1 100%;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        margin: 0 calc(-1 * clamp(18px, 4vw, 48px));
+        padding: 0 clamp(18px, 4vw, 48px);
+    }
+    .chips::-webkit-scrollbar,
+    .topnav::-webkit-scrollbar { display: none; }
+    .chip { flex: none; }
+
+    /* A card's format tag and its Limited / Only 2 left flag sit on top of
+       each other instead of side by side, where they overlapped */
+    .tag,
+    .flag {
+        padding: 5px 10px;
+        letter-spacing: 0.12em;
+    }
+    .flag {
+        top: 44px;
+        left: 12px;
+        right: auto;
+    }
+
+    /* About's best sellers: the music player gets the card's full width
+       under the cover and text, instead of sticking out past the screen */
+    .best-list { grid-template-columns: minmax(0, 1fr); }
+    .best-item {
+        display: grid;
+        grid-template-columns: 72px minmax(0, 1fr);
+        column-gap: 14px;
+    }
+    .best-cover {
+        grid-row: 1 / span 4;
+        width: 72px;
+        height: 72px;
+    }
+    .best-text { display: contents; }
+    .best-text > * { grid-column: 2; }
+    .best-text > .player { grid-column: 1 / -1; }
+}
+
+@media (max-width: 560px) {
+    /* The tap hint takes two short lines instead of four tall ones */
+    .tap-hint {
+        letter-spacing: 0.1em;
+        line-height: 1.5;
+    }
+}
+
+/* The smallest phones (320–380px wide, e.g. iPhone SE): still two records
+   a row, and all four top links (with staff's Dashboard) fit on screen */
+@media (max-width: 380px) {
+    .grid {
+        grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+        gap: 16px;
+    }
+    .topnav { gap: 12px; }
+    .topnav a {
+        font-size: 11px;
+        letter-spacing: 0.08em;
+    }
+}
+
+/* A phone turned sideways is only ~375px tall: the header and Browse's
+   filter bar would cover over half of it, so both scroll away instead */
+@media (max-height: 500px) and (orientation: landscape) {
+    .topbar,
+    .toolbar {
+        position: relative;
+        top: auto;
+    }
 }
