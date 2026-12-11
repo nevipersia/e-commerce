@@ -115,6 +115,26 @@ function loadBag() {
     return Array.isArray(STATE.bag) ? copyOf(STATE.bag) : [];
 }
 
+// Which bag lines go to checkout. Every line is ticked until the shopper
+// unticks it (`skip: true`); unticked ones stay in the bag after the order.
+const isChosen = (item) => !item.skip;
+const chosenOf = (bag) => bag.filter(isChosen);
+
+// The tick box in front of a bag line, on Browse's drawer and on checkout
+function buildPick(item, onChange) {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'pick';
+    box.checked = isChosen(item);
+    box.setAttribute('aria-label', `Check out ${item.title}`);
+    box.addEventListener('change', () => {
+        if (box.checked) delete item.skip;
+        else item.skip = true;
+        onChange();
+    });
+    return box;
+}
+
 // Browse saves on every redraw, so only send it when it really changed
 function saveBag(bag) {
     if (JSON.stringify(bag) === JSON.stringify(STATE.bag)) return;
@@ -135,7 +155,7 @@ function ordersOf(accountId) {
 
 // Checkout, once payment worked: the server checks the crate against the
 // shop, saves the order (for guests too, so the seller sees it), takes the
-// stock, spends the credit, keeps the address if asked and empties the bag.
+// stock, spends the credit, keeps the address if asked and takes the bought lines out of the bag.
 // Returns { id, saved } — `saved` is false for a guest, who has no My orders.
 // Throws an Error with a message fit to show.
 function placeOrderOnServer(order, { customer, saveAddress }) {
@@ -409,10 +429,13 @@ mountDashboardTab();
 /* ---------- Bag count in the top bar ---------- */
 
 // Browse keeps its own count (browse.js). Every other page shows a link to
-// checkout with the saved bag's count, filled in here.
+// checkout with the saved bag's count, filled in here (and again by checkout
+// once an order has taken some of the bag).
 const bagLinkCount = document.querySelector('a.cart-button .cart-count');
-if (bagLinkCount) {
+function showBagCount() {
+    if (!bagLinkCount) return;
     const count = loadBag().reduce((sum, item) => sum + item.qty, 0);
     bagLinkCount.textContent = count;
     bagLinkCount.closest('a').setAttribute('aria-label', `Bag, ${count} ${count === 1 ? 'item' : 'items'} — go to checkout`);
 }
+showBagCount();

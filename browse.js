@@ -273,13 +273,14 @@ function renderBag() {
             renderBag();
         });
 
-        li.append(img, text, remove);
+        li.classList.toggle('is-skipped', !isChosen(item));
+        li.append(buildPick(item, renderBag), img, text, remove);
         drawerList.appendChild(li);
     });
 
-    // Totals across every line
+    // The count is the whole bag; the total is only what's ticked for checkout
     const count = bag.reduce((sum, item) => sum + item.qty, 0);
-    const total = bag.reduce((sum, item) => sum + item.qty * item.price, 0);
+    const total = chosenOf(bag).reduce((sum, item) => sum + item.qty * item.price, 0);
 
     saveBag(bag);
     cartCount.textContent = count;
@@ -758,7 +759,10 @@ document.addEventListener('keydown', (e) => {
 
 // Head to checkout — unless there's nothing to check out
 checkout.addEventListener('click', () => {
-    if (bag.length === 0) {
+    if (chosenOf(bag).length === 0) {
+        checkoutNote.textContent = bag.length === 0
+            ? 'Add a record first — the crate\'s empty.'
+            : 'Tick at least one record to check out.';
         checkoutNote.hidden = false;
         return;
     }

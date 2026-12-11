@@ -5,7 +5,7 @@
    payment and "places" the order.
    Payment is simulated. Once it works, the order goes to the shop's
    server (placeOrderOnServer in account.js), which saves it, takes
-   the stock, spends any store credit and empties the bag.
+   the stock, spends any store credit and takes the ticked records out of the bag.
    ============================================================= */
 
 const form = document.getElementById('checkout-form');
@@ -54,7 +54,9 @@ const setAddress = picker.setAddress;
    ORDER SUMMARY
    ============================================================= */
 
-const subtotal = () => bag.reduce((sum, item) => sum + item.qty * item.price, 0);
+// Only the ticked lines are bought; the rest wait in the bag
+const chosen = () => chosenOf(bag);
+const subtotal = () => chosen().reduce((sum, item) => sum + item.qty * item.price, 0);
 
 function renderSummary() {
     const list = document.getElementById('summary-list');
@@ -78,7 +80,8 @@ function renderSummary() {
         text.querySelector('.line-price').textContent =
             `${item.qty} × ${money(item.price)} · ${money(item.qty * item.price)}`;
 
-        li.append(img, text);
+        li.classList.toggle('is-skipped', !isChosen(item));
+        li.append(buildPick(item, () => { saveBag(bag); renderSummary(); renderTotals(); }), img, text);
         list.appendChild(li);
     });
 
@@ -87,7 +90,9 @@ function renderSummary() {
     notes.hidden = bagNotes.length === 0;
 
     document.getElementById('summary-empty').hidden = bag.length > 0;
-    placeOrder.disabled = bag.length === 0;
+    const none = document.getElementById('summary-none');
+    none.hidden = bag.length === 0 || chosen().length > 0;
+    placeOrder.disabled = chosen().length === 0;
 }
 
 // Store credit from accepted trade-ins (account.js). It covers as much of
@@ -135,12 +140,12 @@ function renderTotals() {
     // Credit covering everything leaves nothing to pay: switch the payment
     // choices off (a disabled fieldset is also left out of validation, so
     // an empty card form can't block the order)
-    const coveredByCredit = bag.length > 0 && ship !== null && subtotal() + ship - credit === 0;
+    const coveredByCredit = chosen().length > 0 && ship !== null && subtotal() + ship - credit === 0;
     paymentFieldset.disabled = coveredByCredit;
     paymentFieldset.classList.toggle('is-covered', coveredByCredit);
     document.getElementById('payment-covered').hidden = !coveredByCredit;
 
-    creditChoice.hidden = creditAvailable() === 0 || bag.length === 0;
+    creditChoice.hidden = creditAvailable() === 0 || chosen().length === 0;
     document.getElementById('credit-available').textContent = money(creditAvailable());
     document.getElementById('sum-credit-row').hidden = credit === 0;
     document.getElementById('sum-credit').textContent = `−${money(credit)}`;
@@ -352,7 +357,7 @@ let processing = false;
 
 form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (bag.length === 0 || processing) return;
+    if (chosen().length === 0 || processing) return;
 
     // Mark fields so :invalid styling only shows after a submit attempt
     form.classList.add('was-submitted');
@@ -419,7 +424,7 @@ form.addEventListener('submit', async (e) => {
         const speed = data.get('speed');
         const { id: orderNo, saved } = placeOrderOnServer({
             // productTitle + format say exactly which record, for reviews and stock
-            items: bag.map(({ title, artist, price, qty, image, productTitle, format }) =>
+            items: chosen().map(({ title, artist, price, qty, image, productTitle, format }) =>
                 ({ title, artist, price, qty, image, productTitle, format })),
             shipping,
             credit,
@@ -454,8 +459,10 @@ form.addEventListener('submit', async (e) => {
         document.getElementById('confirm-address').textContent = addressLine;
         document.getElementById('confirm-orders').hidden = !saved;
 
-        // The server emptied the saved bag; empty this page's copy too
-        bag.length = 0;
+        // The server took the bought lines out of the saved bag, and ticked
+        // the ones left for next time; this page's copy follows it
+        bag.splice(0, bag.length, ...loadBag());
+        showBagCount();
 
         document.getElementById('confirm-backdrop').hidden = false;
         document.body.style.overflow = 'hidden';
@@ -466,7 +473,7 @@ form.addEventListener('submit', async (e) => {
         formError.hidden = false;
     } finally {
         processing = false;
-        placeOrder.disabled = bag.length === 0;
+        placeOrder.disabled = chosen().length === 0;
         placeOrder.classList.remove('is-processing');
         form.inert = false;
         useCredit.disabled = false;

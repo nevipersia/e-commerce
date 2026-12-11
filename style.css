@@ -1406,6 +1406,28 @@ body {
     border-bottom: 1px solid rgba(239, 236, 231, 0.08);
 }
 
+.drawer-list .pick {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--cream);
+    cursor: pointer;
+}
+
+@media (pointer: coarse) {
+    .drawer-list .pick {
+        width: 22px;
+        height: 22px;
+    }
+}
+
+/* Unticked: stays in the bag, not part of this checkout */
+.drawer-list li.is-skipped img,
+.drawer-list li.is-skipped .drawer-item-text {
+    opacity: 0.45;
+}
+
 .drawer-list img {
     width: 54px;
     height: 54px;

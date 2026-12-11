@@ -142,6 +142,25 @@ def delete_bag(visitor):
     run(("DELETE FROM bags WHERE visitor = ?;", (visitor,)))
 
 
+def bag_line_key(product_title, fmt, title, artist):
+    """What says two lines are the same record: the shop's record key, else the shown name."""
+    return ("record", product_title, fmt) if product_title else ("name", title, artist)
+
+
+def keep_unbought(visitor, lines):
+    """After an order, take the bought lines out of the bag and leave the ones
+    the shopper unticked (or added in another tab meanwhile), ticked again
+    for next time."""
+    bought = {bag_line_key(l["product_title"], l["format"], l["title"], l["artist"]) for l in lines}
+    left = [{k: v for k, v in i.items() if k != "skip"} for i in get_bag(visitor)
+            if isinstance(i, dict) and bag_line_key(
+                i.get("productTitle"), i.get("format"), i.get("title"), i.get("artist")) not in bought]
+    if left:
+        save_bag(visitor, left)
+    else:
+        delete_bag(visitor)
+
+
 # ================================================================ products
 
 def get_product(key):
@@ -197,7 +216,7 @@ def save_order(order, lines):
          order["eta"], order["payment_method"], order["payment_reference"], order["payment_last4"],
          order["address"]),
     )]
-    for n, line in enumerate(lines):
+    for n, line in enumerate(lines, start=1):    # line 1 is the first record
         statements.append((
             "INSERT INTO order_items(order_id, line, product_title, format, title, artist, price, qty, image)"
             " VALUES(?,?,?,?,?,?,?,?,?);",
@@ -862,7 +881,8 @@ PAYMENTS = {"cod", "gcash", "maya", "card", "credit"}
 @app.post("/api/orders")
 def place_order():
     """Checkout, after payment worked: check the crate against the shop, then save
-    the order (taking the stock and the credit), keep the address and empty the bag."""
+    the order (taking the stock and the credit), keep the address and take the
+    bought records out of the bag."""
     data = body()
     order = data.get("order")
     if not isinstance(order, dict):
@@ -936,7 +956,7 @@ def place_order():
 
     if address and account is not None and account["id"] not in DEMO_IDS:
         save_account_address(account["id"], address)
-    delete_bag(visitor_id())
+    keep_unbought(visitor_id(), lines)
 
     # `saved`: whether it shows on My orders (guests have no account to show it under)
     return with_state(id=order_id, saved=account is not None)
