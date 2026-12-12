@@ -1,35 +1,162 @@
 {% extends "base.html" %}
 {% block title %}Database — VenAudio{% endblock %}
+{% block scripts %}
+    <script src="list.js" defer></script>
+{% endblock %}
 {% block content %}
+{#- One table at a time (app.py's list_page): the tables down the side, the
+    picked table's short columns in the middle, and every column of the
+    picked row in the panel on the right. Plain links and forms; list.js
+    only makes picking a row skip the full page load. -#}
+
+{% set t = table %}
+
+{# The role dropdown: a plain form that comes back to this same view #}
+{% macro role_cell(r, back) -%}
+    {%- if r.id == me -%}<span class="db-locked">{{ r.role }} · that’s you</span>
+    {%- elif r.id in demo_ids -%}<span class="db-locked">{{ r.role }} · demo account</span>
+    {%- else -%}
+    <form class="role-form" method="post" action="/list/accounts/{{ r.id }}/role">
+        <input type="hidden" name="back" value="{{ back }}">
+        <select name="role" aria-label="Role for {{ r.email }}">
+            <option value="shopper"{% if r.role == "shopper" %} selected{% endif %}>shopper</option>
+            <option value="seller"{% if r.role == "seller" %} selected{% endif %}>seller (staff)</option>
+        </select>
+        <button type="submit">Save</button>
+    </form>
+    {%- endif -%}
+{%- endmacro %}
+
+{% macro here(row_id=none, page=table.page) -%}
+    {{ url_for("list_page", table=table.name, q=search or none, page=page if page > 1 else none, row=row_id) }}
+{%- endmacro %}
+
+{# A value as the table and the panel show it #}
+{% macro show(c, v, full=false) -%}
+    {%- if v is none or v == "" -%}<span class="db-muted">—</span>
+    {%- elif c in pictures -%}<img class="db-thumb{% if full %} db-thumb-big{% endif %}" src="{{ v }}" alt="">
+    {%- elif c in money and v is number -%}{{ v|pesos }}
+    {%- elif c.endswith("_at") or c == "date" -%}{{ v|ph_time }}
+    {%- elif full and v|pretty_json -%}<pre class="db-json">{{ v|pretty_json }}</pre>
+    {%- elif full -%}{{ v }}
+    {%- else -%}{{ v|string|truncate(48, true, "…") }}{%- endif -%}
+{%- endmacro %}
+
+{# Columns that hold another table's id link to that row #}
+{% set links = {"account_id": "accounts", "order_id": "orders", "product": "products"} %}
 
 <main class="shop-main db-list">
-    <p>Times are Philippine time.</p>
-
-    {% for t in tables %}
-    <h2 id="{{ t.name }}">{{ t.name }} <small>({{ t.file }})</small></h2>
-    <table>
-        <tr>
-            {% for c in t.columns %}<th>{{ c }}</th>{% endfor %}
-        </tr>
-        {% for row in t.rows -%}
-        <tr>
-            {% for c in t.columns %}
-            {% if t.name == "accounts" and c == "role" and row["id"] not in locked %}
-            <td>
-                <form class="role-form" method="post" action="/list/accounts/{{ row['id'] }}/role">
-                    <select name="role" aria-label="Role for {{ row['email'] }}">
-                        <option value="shopper"{% if row[c] == "shopper" %} selected{% endif %}>shopper</option>
-                        <option value="seller"{% if row[c] == "seller" %} selected{% endif %}>seller (staff)</option>
-                    </select>
-                    <button type="submit">Save</button>
-                </form>
-            </td>
-            {% elif c.endswith("_at") and row[c] %}<td>{{ row[c]|ph_time }}</td>
-            {% else %}<td>{{ row[c] if row[c] is not none }}</td>{% endif %}
+    <aside class="db-side">
+        <nav aria-label="Tables">
+            {% for group in sidebar %}
+            <p class="db-file">{{ group.file }}</p>
+            <ul>
+                {% for s in group.tables %}
+                <li><a href="{{ url_for('list_page', table=s.name) }}"{% if s.name == t.name %} aria-current="page"{% endif %}>
+                    <span>{{ s.name }}</span><span class="db-count">{{ s.count }}</span></a></li>
+                {% endfor %}
+            </ul>
             {% endfor %}
-        </tr>
-        {% endfor %}
-    </table>
-    {% endfor %}
+        </nav>
+    </aside>
+
+    <section class="db-main" aria-labelledby="db-title">
+        <div class="db-head">
+            <div>
+                <h1 id="db-title">{{ t.name }}</h1>
+                <p class="db-muted">{{ t.file }} · {{ t.total }} {{ "row" if t.total == 1 else "rows" }}{% if search %} matching “{{ search }}”{% endif %}
+                    · newest first · times are Philippine time</p>
+            </div>
+            <a class="db-button db-button-solid" href="{{ url_for('list_csv', name=t.name) }}">Export CSV</a>
+        </div>
+
+        <form class="db-search" method="get" action="/list" role="search">
+            <input type="hidden" name="table" value="{{ t.name }}">
+            <label class="visually-hidden" for="db-q">Search {{ t.name }}</label>
+            <input type="search" id="db-q" name="q" value="{{ search }}" placeholder="Search every column of {{ t.name }}">
+            <button class="db-button" type="submit">Search</button>
+            {% if search %}<a class="db-button" href="{{ url_for('list_page', table=t.name) }}">Clear</a>{% endif %}
+        </form>
+
+        {% if t.rows %}
+        <div class="db-scroll">
+            <table class="db-table">
+                <thead>
+                    <tr>{% for c in t.columns %}<th scope="col"{% if c in money %} class="num"{% endif %}>{{ c }}</th>{% endfor %}</tr>
+                </thead>
+                <tbody>
+                    {% for r in t.rows %}
+                    {% set picked = row is not none and r.rowid_ == row.rowid_ %}
+                    <tr{% if picked %} class="is-picked"{% endif %}>
+                        {% for c in t.columns %}
+                        {% if loop.first %}
+                        <th scope="row"><a href="{{ here(r.rowid_) }}"{% if picked %} aria-current="true"{% endif %}>{{ show(c, r[c]) }}</a></th>
+                        {% elif t.name == "accounts" and c == "role" %}
+                        <td>{{ role_cell(r, here(r.rowid_)) }}</td>
+                        {% else %}
+                        <td{% if c in money %} class="num"{% endif %}>{{ show(c, r[c]) }}</td>
+                        {% endif %}
+                        {% endfor %}
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="db-empty">{{ "Nothing matches that search." if search else "No rows yet." }}</p>
+        {% endif %}
+
+        <div class="db-foot">
+            <span class="db-muted">
+                {% if t.total %}Showing {{ (t.page - 1) * 25 + 1 }}–{{ (t.page - 1) * 25 + t.rows|length }} of {{ t.total }}{% endif %}
+                {% if t.all_columns|length > t.columns|length %} · {{ t.all_columns|length - t.columns|length }} more columns in the panel{% endif %}
+            </span>
+            {% if t.pages > 1 %}
+            <nav class="db-pages" aria-label="Pages">
+                {% if t.page > 1 %}<a class="db-button" href="{{ here(page=t.page - 1) }}">Previous</a>{% endif %}
+                <span class="db-muted">Page {{ t.page }} of {{ t.pages }}</span>
+                {% if t.page < t.pages %}<a class="db-button" href="{{ here(page=t.page + 1) }}">Next</a>{% endif %}
+            </nav>
+            {% endif %}
+        </div>
+    </section>
+
+    {% if row is not none %}
+    <aside class="db-panel" aria-labelledby="db-row-title">
+        <p class="db-file">{{ t.name }} row</p>
+        <h2 id="db-row-title">{{ row[t.all_columns[0]] }}{% if t.name == "order_items" %} · line {{ row.line }}{% endif %}</h2>
+
+        <dl class="db-fields">
+            {% for c in t.all_columns %}
+            <dt>{{ c }}</dt>
+            <dd>
+                {% if c in links and row[c] and t.name != links[c] %}
+                <a href="{{ url_for('list_page', table=links[c], q=row[c]) }}">{{ row[c] }} → {{ links[c] }}</a>
+                {% elif t.name == "product_edits" and c == "key" %}
+                <a href="{{ url_for('list_page', table='products', q=row[c]) }}">{{ row[c] }} → products</a>
+                {% elif t.name == "accounts" and c == "role" %}
+                {{ role_cell(row, here(row.rowid_)) }}
+                {% else %}
+                {{ show(c, row[c], true) }}
+                {% endif %}
+            </dd>
+            {% endfor %}
+        </dl>
+
+        {% if t.name == "orders" %}
+        <div class="db-lines">
+            <p class="db-file">order_items · {{ lines|length }} {{ "line" if lines|length == 1 else "lines" }}</p>
+            {% for l in lines %}
+            <a class="db-line" href="{{ url_for('list_page', table='order_items', q=row.id) }}">
+                <span class="db-muted">{{ l.line }}</span>
+                {% if l.image %}<img class="db-thumb" src="{{ l.image }}" alt="">{% else %}<span class="db-thumb"></span>{% endif %}
+                <span class="db-line-name">{{ l.title }}<small>{{ l.artist }}{% if l.format %} · {{ l.format }}{% endif %}</small></span>
+                <span class="num">{{ l.qty }} × {{ l.price|pesos }}</span>
+            </a>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </aside>
+    {% endif %}
 </main>
 {% endblock %}

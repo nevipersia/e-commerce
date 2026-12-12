@@ -4893,30 +4893,301 @@ select optgroup option {
     text-align: center;
 }
 
-/* ---------- Database page (/list, staff only) ---------- */
+/* ---------- Database page (/list, staff only) ----------
+   Three columns: the tables down the side, one table in the middle, and
+   the picked row's every column in a light panel on the right. They stack
+   on narrow screens (flex-wrap), the panel last. */
 
 .db-list {
-    overflow-x: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 24px;
+    max-width: 1480px;
+    padding-top: 32px;
     color: var(--bone);
+    font-size: 14px;
 }
 
-.db-list h2,
-.db-list th {
+.db-muted { color: #BDB5A3; }
+
+.db-file {
+    margin: 0 0 6px;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #BDB5A3;
+}
+
+/* The tables */
+.db-side {
+    flex: 1 1 190px;
+    max-width: 220px;
+}
+
+.db-side ul {
+    list-style: none;
+    margin: 0 0 16px;
+    padding: 0;
+}
+
+.db-side a {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    color: var(--bone);
+    text-decoration: none;
+}
+
+.db-side a:hover { background: rgba(248, 206, 151, 0.08); }
+
+.db-side a[aria-current="page"] {
+    background: var(--cream);
+    color: var(--ink);
+    font-weight: 600;
+}
+
+.db-count { color: #BDB5A3; }
+.db-side a[aria-current="page"] .db-count { color: var(--ink); }
+
+/* The table */
+.db-main {
+    flex: 999 1 520px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.db-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.db-head h1 {
+    margin: 0 0 6px;
+    font-size: 32px;
+    font-weight: 800;
     color: var(--cream);
 }
 
-/* Saving a role comes back to #accounts: keep its heading clear of the header */
-.db-list h2 {
-    scroll-margin-top: 110px;
+.db-head p { margin: 0; font-size: 13px; }
+
+.db-search {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
 }
 
-.db-list table {
-    margin: 8px 0 40px;
+.db-search input {
+    flex: 1 1 240px;
+    padding: 11px 14px;
+    border: 1px solid rgba(248, 206, 151, 0.26);
+    border-radius: 8px;
+    background: rgba(51, 32, 7, 0.6);
+    color: var(--bone);
+    font: inherit;
+}
+
+.db-button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid rgba(248, 206, 151, 0.3);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--cream);
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.db-button:hover,
+.db-button:focus-visible { background: rgba(248, 206, 151, 0.12); }
+
+.db-button-solid {
+    border-color: var(--cream);
+    background: var(--cream);
+    color: var(--ink);
+    font-weight: 600;
+}
+
+.db-button-solid:hover,
+.db-button-solid:focus-visible { background: var(--bone); }
+
+.db-scroll {
+    overflow-x: auto;
+    border: 1px solid rgba(248, 206, 151, 0.16);
+    border-radius: 12px;
+    background: rgba(36, 33, 15, 0.85);
+}
+
+.db-table {
+    width: 100%;
     border-collapse: collapse;
     font-size: 13px;
 }
 
-/* The role dropdown and Save button in the accounts table */
+.db-table th,
+.db-table td {
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(248, 206, 151, 0.08);
+    text-align: left;
+    vertical-align: middle;
+    white-space: nowrap;
+}
+
+.db-table thead th {
+    background: #2a2613;
+    color: var(--cream);
+    font-weight: 600;
+    border-bottom-color: rgba(248, 206, 151, 0.22);
+}
+
+.db-table tbody tr:last-child > * { border-bottom: 0; }
+.db-table tbody tr:hover > * { background: rgba(248, 206, 151, 0.05); }
+.db-table tbody tr.is-picked > * { background: #3a3417; }
+
+.db-table tbody th { font-weight: 400; }
+
+.db-table tbody th a {
+    display: inline-block;
+    padding: 4px 0;
+    color: var(--cream);
+    font-family: ui-monospace, Menlo, monospace;
+    text-underline-offset: 3px;
+}
+
+.db-table tbody th a[aria-current] { color: var(--bone); font-weight: 600; }
+
+/* The whole row picks it: the first cell's link stretches over the row.
+   (Tab still lands on that one link.) The role form sits above it. */
+.db-table tbody tr {
+    position: relative;
+    cursor: pointer;
+}
+
+.db-table tbody th a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+}
+
+.db-table tbody th a:focus-visible { outline: none; }
+.db-table tbody th a:focus-visible::after { outline: 2px solid var(--cream); outline-offset: -2px; }
+
+.db-table .role-form {
+    position: relative;
+    z-index: 1;
+}
+
+.db-list .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.db-empty {
+    padding: 40px;
+    border: 1px dashed rgba(248, 206, 151, 0.26);
+    border-radius: 12px;
+    text-align: center;
+    color: #BDB5A3;
+}
+
+.db-foot,
+.db-pages {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 13px;
+}
+
+/* The picked row */
+.db-panel {
+    flex: 1 1 340px;
+    max-width: 420px;
+    padding: 22px;
+    border-radius: 14px;
+    background: var(--bone);
+    color: var(--ink);
+}
+
+.db-panel .db-file { color: #6b5a3e; }
+
+.db-panel h2 {
+    margin: 0 0 16px;
+    font-size: 20px;
+    font-weight: 800;
+    font-family: ui-monospace, Menlo, monospace;
+    overflow-wrap: anywhere;
+}
+
+.db-panel .db-muted { color: #6b5a3e; }
+.db-panel a { color: var(--forest); font-weight: 600; }
+
+.db-fields {
+    display: grid;
+    grid-template-columns: minmax(96px, max-content) 1fr;
+    gap: 9px 14px;
+    margin: 0;
+}
+
+.db-fields dt { color: #6b5a3e; overflow-wrap: anywhere; }
+.db-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.db-json {
+    margin: 0;
+    padding: 10px;
+    border-radius: 8px;
+    background: rgba(51, 32, 7, 0.07);
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.db-thumb {
+    display: inline-block;
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+    background: var(--ink);
+    object-fit: cover;
+    vertical-align: middle;
+}
+
+.db-thumb-big { width: 120px; height: 120px; border-radius: 10px; }
+
+.db-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(51, 32, 7, 0.15);
+}
+
+.db-panel a.db-line {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 0;
+    color: var(--ink);
+    font-weight: 400;
+    text-decoration: none;
+}
+
+.db-line-name { flex: 1; min-width: 0; }
+.db-line-name small { display: block; color: #6b5a3e; font-size: 12px; }
+
+.db-locked { color: #BDB5A3; }
+.db-panel .db-locked { color: #6b5a3e; }
+
+/* The role dropdown and Save button (accounts) */
 .role-form {
     display: flex;
     gap: 6px;
@@ -4925,7 +5196,7 @@ select optgroup option {
 .role-form select,
 .role-form button {
     width: auto;
-    height: 30px;
+    height: 34px;
     padding: 0 10px;
     border: 1px solid rgba(248, 206, 151, 0.35);
     border-radius: 6px;
@@ -4934,6 +5205,8 @@ select optgroup option {
     font: inherit;
     font-size: 13px;
 }
+
+.role-form select { padding-right: 36px; }
 
 .role-form button {
     color: var(--cream);
@@ -4946,12 +5219,26 @@ select optgroup option {
     color: var(--ink);
 }
 
-.db-list th,
-.db-list td {
-    padding: 6px 10px;
-    border-bottom: 1px solid rgba(248, 206, 151, 0.15);
-    text-align: left;
-    vertical-align: top;
+/* Wide screens, where the panel sits beside the table: it stays in view
+   below the header as the table scrolls, and scrolls on its own if taller */
+@media (min-width: 1200px) {
+    .db-panel {
+        position: sticky;
+        top: 96px;
+        max-height: calc(100vh - 112px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+}
+
+/* Narrow screens: the tables become one row of links that scrolls sideways */
+@media (max-width: 760px) {
+    .db-side { flex-basis: 100%; max-width: none; }
+    .db-side nav { display: flex; gap: 6px; overflow-x: auto; }
+    .db-side .db-file { display: none; }
+    .db-side ul { display: flex; gap: 6px; margin: 0; }
+    .db-side a { white-space: nowrap; }
+    .db-panel { max-width: none; }
 }
 
 /* =====================================================================

@@ -11,6 +11,8 @@ GET /api/state for everything that page may show; each change goes to its
 own /api/ route, which checks it, saves it and sends the new state back.
 """
 
+import csv
+import io
 import json
 import re
 import secrets
@@ -20,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, session
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 ROOT = Path(__file__).resolve().parent
@@ -328,11 +330,68 @@ LIST_TABLES = {"orders": "orders", "order_items": "orders", "accounts": "account
 HIDDEN_COLUMNS = {"password_hash"}     # never shown, even to staff
 
 
+# The columns each table shows in its rows on /list. The panel beside the
+# table shows every column of the row you pick, so these can stay short.
+LIST_SUMMARY = {
+    "orders":        ["id", "customer_name", "placed_at", "total", "payment_method", "status"],
+    "order_items":   ["order_id", "line", "title", "format", "qty", "price"],
+    "accounts":      ["first_name", "last_name", "email", "role", "credit", "created_at"],
+    "bags":          ["visitor", "updated_at"],
+    "products":      ["title", "artist", "format", "price", "stock", "added"],
+    "product_edits": ["key", "price", "stock", "sold_out", "hidden"],
+    "reviews":       ["name", "author", "rating", "date"],
+    "tradeins":      ["id", "customer_name", "records", "estimate", "offer", "status"],
+}
+MONEY_COLUMNS = {"price", "subtotal", "shipping", "credit", "total", "estimate", "offer"}
+PICTURE_COLUMNS = {"image", "photo"}     # data: URLs or paths: shown as pictures, never searched
+LIST_PAGE_SIZE = 25
+
+
+def table_columns(name):
+    return [c["name"] for c in query(f"PRAGMA table_info({name});") if c["name"] not in HIDDEN_COLUMNS]
+
+
 def get_table(name):
-    """One table's column names and rows, newest first."""
-    columns = [c["name"] for c in query(f"PRAGMA table_info({name});") if c["name"] not in HIDDEN_COLUMNS]
+    """One table's column names and every row, newest first (for the CSV download)."""
+    columns = table_columns(name)
     rows = query(f"SELECT {', '.join(columns)} FROM {name} ORDER BY rowid DESC;")
     return {"name": name, "file": DB_FILES[LIST_TABLES[name]].name, "columns": columns, "rows": rows}
+
+
+def get_table_page(name, search="", page=1):
+    """One page of a table for /list: the summary columns of the rows that
+    match the search (any column but pictures), newest first, plus their count."""
+    columns = table_columns(name)
+    where, params = "", ()
+    if search:
+        searched = [c for c in columns if c not in PICTURE_COLUMNS]
+        where = "WHERE " + " OR ".join(f"CAST({c} AS TEXT) LIKE ?" for c in searched)
+        params = tuple(f"%{search}%" for _ in searched)
+    total = query_one(f"SELECT COUNT(*) AS n FROM {name} {where};", params)["n"]
+    pages = max(1, -(-total // LIST_PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    shown = [c for c in LIST_SUMMARY[name] if c in columns]
+    # The id comes along even when it isn't a shown column (accounts' role form needs it)
+    fetched = shown + (["id"] if "id" in columns and "id" not in shown else [])
+    rows = query(f"SELECT rowid AS rowid_, {', '.join(fetched)} FROM {name} {where}"
+                 f" ORDER BY rowid DESC LIMIT ? OFFSET ?;", params + (LIST_PAGE_SIZE, (page - 1) * LIST_PAGE_SIZE))
+    return {"name": name, "file": DB_FILES[LIST_TABLES[name]].name, "columns": shown,
+            "all_columns": columns, "rows": rows, "total": total, "page": page, "pages": pages}
+
+
+def get_table_row(name, rowid):
+    """Every column of one row, for the panel; None if there's no such row."""
+    columns = table_columns(name)
+    return query_one(f"SELECT rowid AS rowid_, {', '.join(columns)} FROM {name} WHERE rowid = ?;", (rowid,))
+
+
+def list_sidebar():
+    """The tables grouped by the file they're kept in, each with its row count."""
+    groups = {}
+    for name, part in LIST_TABLES.items():
+        count = query_one(f"SELECT COUNT(*) AS n FROM {name};")["n"]
+        groups.setdefault(DB_FILES[part].name, []).append({"name": name, "count": count})
+    return [{"file": file, "tables": tables} for file, tables in groups.items()]
 
 
 # ================================================================ the base catalogue
@@ -1169,20 +1228,80 @@ PH_TIME = timezone(timedelta(hours=8))   # the Philippines has no daylight savin
 @app.template_filter("ph_time")
 def ph_time(value):
     """2026-12-11T19:51:50.393Z (UTC, as saved) -> 12 Dec 2026, 3:51:50 am (Philippine time)."""
-    when = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(PH_TIME)
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(PH_TIME)
+    except (AttributeError, ValueError):
+        return value        # not a time after all: show it as saved
     return f"{when.day} {when:%b %Y}, {when.hour % 12 or 12}:{when:%M:%S} {'am' if when.hour < 12 else 'pm'}"
+
+
+@app.template_filter("pesos")
+def pesos(value):
+    return f"\u2212\u20b1{-value:,}" if value < 0 else f"\u20b1{value:,}"
+
+
+@app.template_filter("pretty_json")
+def pretty_json(value):
+    """A JSON array or object, indented; None if the text isn't one."""
+    if not isinstance(value, str) or value[:1] not in "[{":
+        return None
+    try:
+        return json.dumps(json.loads(value), indent=2, ensure_ascii=False)
+    except ValueError:
+        return None
+
+
+def int_arg(name, default):
+    try:
+        return int(request.args.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def require_staff():
+    account = current_account()
+    if account is None or account["role"] != "seller":
+        abort(403)
+    return account
 
 
 @app.get("/list")
 def list_page():
-    account = current_account()
-    if account is None or account["role"] != "seller":
-        abort(403)
-    tables = [get_table(name) for name in LIST_TABLES]
+    """One table at a time, with every column of the picked row in a panel beside it."""
+    account = require_staff()
+    name = request.args.get("table", "orders")
+    if name not in LIST_TABLES:
+        abort(404)
+    search = request.args.get("q", "").strip()[:100]
+    table = get_table_page(name, search, int_arg("page", 1))
+    rowid = int_arg("row", 0)
+    row = get_table_row(name, rowid) if rowid else None
+    if row is None and table["rows"]:
+        row = get_table_row(name, table["rows"][0]["rowid_"])    # nothing picked: the newest row
+    lines = []
+    if name == "orders" and row is not None:
+        lines = query("SELECT rowid AS rowid_, * FROM order_items WHERE order_id = ? ORDER BY line;", (row["id"],))
     # Accounts whose role can't be changed here: your own (so you can't lock
     # yourself out) and the two demo accounts (the shop needs both)
     locked = DEMO_IDS | {account["id"]}
-    return render_template("list.html", page="list", tables=tables, locked=locked)
+    return render_template("list.html", page="list", sidebar=list_sidebar(), table=table, search=search,
+                           row=row, lines=lines, locked=locked, me=account["id"], demo_ids=DEMO_IDS,
+                           money=MONEY_COLUMNS, pictures=PICTURE_COLUMNS)
+
+
+@app.get("/list/<name>.csv")
+def list_csv(name):
+    """A table as a CSV file, every row and column (but password hashes)."""
+    require_staff()
+    if name not in LIST_TABLES:
+        abort(404)
+    table = get_table(name)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(table["columns"])
+    writer.writerows([row[c] for c in table["columns"]] for row in table["rows"])
+    return Response(out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename={name}.csv"})
 
 
 ROLES = ("shopper", "seller")
@@ -1191,15 +1310,15 @@ ROLES = ("shopper", "seller")
 @app.post("/list/accounts/<account_id>/role")
 def change_role(account_id):
     """The role dropdown on /list. A plain form, like CoffeeShop's order form."""
-    account = current_account()
-    if account is None or account["role"] != "seller":
-        abort(403)
+    account = require_staff()
     role = request.form.get("role")
     if (role not in ROLES or account_id in DEMO_IDS or account_id == account["id"]
             or get_account(account_id) is None):
         abort(400)
     set_account_role(account_id, role)
-    return redirect("/list#accounts")
+    back = request.form.get("back", "")
+    # Back to the same view of the table; only ever a /list?... address
+    return redirect(back if back.startswith("/list?") else "/list?table=accounts")
 
 
 # ----- the site's own files (CSS, JS, pictures, sound, data)
