@@ -1,3 +1,17 @@
+/* ---------- Start at the top ----------
+   Browsers put you back where you were when a page is reloaded, so a
+   reload after scrolling down to the records opened at the bottom.
+   Opening or reloading a page now starts at the top. Back and Forward
+   still return to where you were, and a link to a spot on the page
+   (orders.html#VND-123ABC) still goes there. Runs first on every page,
+   before the browser would restore the old position. */
+(() => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const backOrForward = nav && nav.type === 'back_forward';
+    if ('scrollRestoration' in history) history.scrollRestoration = backOrForward ? 'auto' : 'manual';
+    if (!backOrForward && !location.hash) window.scrollTo(0, 0);
+})();
+
 // Cursor-following radial gradient background
 const root = document.documentElement;
 let targetX = window.innerWidth / 2;
