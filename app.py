@@ -136,8 +136,8 @@ def get_bag(visitor):
 
 def save_bag(visitor, items):
     run(("INSERT INTO bags(visitor, items, updated_at) VALUES(?,?,?)"
-         " ON CONFLICT(visitor) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at;",
-         (visitor, json.dumps(items), now())))
+        " ON CONFLICT(visitor) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at;",
+        (visitor, json.dumps(items), now())))
 
 
 def delete_bag(visitor):
