@@ -16,6 +16,7 @@ const STATE = {
     catalogue: { edits: {}, added: [] }
 };
 let serverOnline = false;
+let stateVersion = 0;           // goes up each time a reply refreshes STATE
 
 // Send one request; returns the JSON reply. Throws an Error whose message
 // is fit to show the visitor. A reply carrying `state` refreshes STATE.
@@ -40,7 +41,10 @@ function api(method, path, data) {
         throw new Error(reply && reply.error ? reply.error
             : "Can't reach the shop's server. Is app.py running?");
     }
-    if (reply.state) Object.assign(STATE, reply.state);
+    if (reply.state) {
+        Object.assign(STATE, reply.state);
+        stateVersion++;
+    }
     return reply;
 }
 
@@ -48,6 +52,7 @@ function api(method, path, data) {
 function refreshState() {
     try {
         Object.assign(STATE, api('GET', '/api/state'));
+        stateVersion++;
         serverOnline = true;
     } catch {
         serverOnline = false;
@@ -69,3 +74,50 @@ if (!refreshState()) {
 
 // Back from the back/forward cache: another page may have changed things
 window.addEventListener('pageshow', (e) => { if (e.persisted) refreshState(); });
+
+/* ---------- Live updates ----------
+   Every 10 seconds, while the tab is in view, ask the server for STATE
+   again. If anything changed (a new order, a trade-in decided, a price
+   edited in another tab or by another person), STATE is updated and a
+   'shop:state' event tells the page which parts changed:
+       window.addEventListener('shop:state', (e) => e.detail.changed)
+   — e.g. ['orders', 'catalogue']. Each page redraws what it shows.
+   Nothing is checked while the visitor is typing in a field, so a
+   redraw never wipes out what they're entering. */
+
+const LIVE_EVERY_MS = 10000;
+
+function isTyping() {
+    const field = document.activeElement;
+    if (!field) return false;
+    if (field.isContentEditable) return true;
+    return field.matches('input, textarea, select')
+        && !field.matches('[type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="file"]');
+}
+
+async function checkForChanges() {
+    if (document.hidden || isTyping()) return;
+    const versionBefore = stateVersion;
+    let fresh;
+    try {
+        const response = await fetch('/api/state', { headers: { Accept: 'application/json' } });
+        if (!response.ok) return;
+        fresh = await response.json();
+    } catch {
+        return;         // the server is restarting, or the wifi blinked: try again next time
+    }
+    // A change of the visitor's own landed meanwhile and is newer; or they started typing
+    if (stateVersion !== versionBefore || isTyping()) return;
+
+    const changed = Object.keys(fresh).filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(STATE[key]));
+    if (!changed.length) return;
+    Object.assign(STATE, fresh);
+    stateVersion++;
+    window.dispatchEvent(new CustomEvent('shop:state', { detail: { changed } }));
+}
+
+if (serverOnline) {
+    setInterval(checkForChanges, LIVE_EVERY_MS);
+    // Back to this tab: catch up straight away instead of waiting
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForChanges(); });
+}

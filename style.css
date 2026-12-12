@@ -4291,28 +4291,64 @@ select optgroup option {
 .orders {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 12px;
 }
 
+/* Each order is a <details>: a one-line row that opens to the full order */
 .order {
+    width: 100%;
+    margin-bottom: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+.order-body {
     display: flex;
     flex-direction: column;
     gap: 18px;
-    width: 100%;
-    margin-bottom: 0;
+    padding: 4px 0 28px;
 }
 
 .order-head {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
+    align-items: center;
+    gap: 12px 16px;
+    padding: 20px 0;
+    list-style: none;
+    cursor: pointer;
 }
+
+.order-head::-webkit-details-marker { display: none; }
+
+.order-titles { flex: 1; min-width: 0; }
 
 .order-head h2 {
     margin-bottom: 4px;
+    font-size: 20px;
 }
+
+.order-head:hover h2 { color: var(--cream); }
+
+.order-head:focus-visible {
+    outline: 2px solid var(--cream);
+    outline-offset: 4px;
+    border-radius: 6px;
+}
+
+/* A chevron that points down when shut and up when open */
+.order-chevron {
+    width: 10px;
+    height: 10px;
+    margin: 0 4px 4px;
+    border-right: 2px solid rgba(239, 236, 231, 0.7);
+    border-bottom: 2px solid rgba(239, 236, 231, 0.7);
+    rotate: 45deg;
+    transition: rotate 0.2s ease, margin 0.2s ease;
+}
+
+.order[open] .order-chevron { rotate: 225deg; margin-bottom: -4px; }
+.order[open] > .order-head { border-bottom: 1px solid rgba(248, 206, 151, 0.15); margin-bottom: 18px; }
 
 .order-date {
     color: rgba(239, 236, 231, 0.6);
@@ -4342,6 +4378,35 @@ select optgroup option {
     background: var(--forest);
     color: var(--cream);
 }
+
+/* Cancelled: grey and struck through, so it reads apart from the steps */
+.order-status.is-cancelled {
+    border-color: rgba(239, 236, 231, 0.3);
+    background: transparent;
+    color: rgba(239, 236, 231, 0.7);
+    text-decoration: line-through;
+}
+
+.order.is-cancelled .order-items { opacity: 0.6; }
+
+.order-cancel-reason {
+    margin: 4px 0 0;
+    color: rgba(239, 236, 231, 0.75);
+    font-style: italic;
+}
+
+/* My orders: Cancel order, and the "are you sure" that replaces it */
+.order-cancel { margin-top: 18px; }
+
+.order-cancel-ask {
+    margin-top: 18px;
+    padding: 16px 18px;
+    border: 1px solid rgba(248, 206, 151, 0.35);
+    border-radius: 12px;
+    background: rgba(51, 32, 7, 0.45);
+}
+
+.order-cancel-ask p { margin: 0 0 12px; }
 
 /* Processing ─── Shipped ─── Delivered, filled in up to where the order is */
 .order-progress {
@@ -4634,12 +4699,73 @@ select optgroup option {
 .seller {
     display: flex;
     flex-direction: column;
-    gap: 44px;
+    gap: 28px;
 }
 
 .seller[hidden] {
     display: none;
 }
+
+/* ---------- Tabs: Overview, Orders, Trade-ins, Products ---------- */
+.seller-tabs {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;           /* on a phone the row scrolls sideways */
+    border-bottom: 1px solid rgba(248, 206, 151, 0.18);
+}
+
+.seller-tabs [role="tab"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 18px;
+    margin-bottom: -1px;        /* the open tab's line sits on the bar's */
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: #BDB5A3;
+    font: inherit;
+    font-size: 15px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.seller-tabs [role="tab"]:hover { color: var(--bone); }
+
+.seller-tabs [role="tab"][aria-selected="true"] {
+    border-bottom-color: var(--cream);
+    color: var(--cream);
+    font-weight: 600;
+}
+
+.seller-tabs [role="tab"]:focus-visible {
+    outline: 2px solid var(--cream);
+    outline-offset: -2px;
+    border-radius: 6px 6px 0 0;
+}
+
+/* How many are waiting: orders to ship, trade-ins to decide */
+.seller-tab-count {
+    min-width: 22px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--cream);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+}
+
+.seller-tab-count[hidden] { display: none; }
+
+.seller-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+}
+
+.seller-panel[hidden] { display: none; }
 
 /* Panels here use the full width instead of the 780px reading column */
 .seller .panel {
@@ -4744,6 +4870,44 @@ select optgroup option {
 .seller-table[hidden] {
     display: none;
 }
+
+/* Orders: fixed column widths, so the columns don't shift when an order's
+   status (and its Mark shipped / delivered button) changes or a new order
+   comes in. Records takes whatever width is left. */
+#seller-orders {
+    table-layout: fixed;
+    min-width: 1150px;
+}
+
+#seller-orders th:nth-child(1) { width: 140px; }   /* Order */
+#seller-orders th:nth-child(2) { width: 210px; }   /* Customer */
+#seller-orders th:nth-child(4) { width: 110px; }   /* Total */
+#seller-orders th:nth-child(5) { width: 150px; }   /* Payment */
+#seller-orders th:nth-child(6) { width: 370px; }   /* Status: badge + Mark… + Cancel */
+
+#seller-orders td { overflow-wrap: anywhere; }
+
+#seller-orders .seller-status-cell .seller-sub { display: inline; margin-left: 2px; }
+#seller-orders tr.is-cancelled td:not(.seller-status-cell) { opacity: 0.55; }
+
+.seller-cancel { margin-left: 6px; border-color: rgba(239, 236, 231, 0.3); color: rgba(239, 236, 231, 0.8); }
+
+/* The "Cancel this order?" dialog */
+.seller-dialog {
+    margin: auto;               /* the page's * { margin: 0 } would pin it to the corner */
+    width: min(460px, calc(100% - 32px));
+    padding: 28px 28px 24px;
+    border: 2px solid var(--forest);
+    border-radius: 14px;
+    background: var(--ink);
+    color: var(--bone);
+    box-shadow: 0 28px 60px rgba(0, 0, 0, 0.5);
+}
+
+.seller-dialog::backdrop { background: rgba(10, 8, 3, 0.6); backdrop-filter: blur(4px); }
+.seller-dialog h2 { margin: 0 0 10px; font-size: 22px; font-weight: 800; color: var(--cream); }
+.seller-dialog p { margin: 0 0 16px; line-height: 1.5; }
+.seller-dialog .button-row { margin-top: 16px; }
 
 .seller-table th {
     padding: 12px 14px;
@@ -4891,6 +5055,35 @@ select optgroup option {
     color: #fff;
     font-size: 0.9rem;
     text-align: center;
+}
+
+/* The shop changed while Browse was open (browse.js): a note to reload */
+.live-note {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0 0 24px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: var(--cream);
+    color: var(--ink);
+    font-size: 0.95rem;
+    position: relative;
+    z-index: 3;
+}
+
+.live-note button {
+    min-height: 36px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--cream);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
 }
 
 /* ---------- Database page (/list, staff only) ----------

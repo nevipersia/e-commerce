@@ -246,3 +246,9 @@ document.getElementById('sign-out').addEventListener('click', () => {
 });
 
 render();
+
+// Live updates (api.js): an accepted trade-in's credit, or a new order,
+// shows here without a reload
+window.addEventListener('shop:state', (e) => {
+    if (e.detail.changed.some((part) => ['account', 'credit', 'tradeins', 'orders'].includes(part))) render();
+});

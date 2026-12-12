@@ -1,10 +1,11 @@
 /* =============================================================
    SELLER DASHBOARD
-   For the staff demo account only. Four parts:
-     - Sales overview, worked out from every customer's orders
+   For the staff demo account only. Four tabs, one shown at a time:
+     - Overview: sales worked out from every customer's orders
      - Orders, where the seller marks each one shipped / delivered
-     - Products: price, sold out, shown or hidden in the shop
-     - Add a record, with its own cover picture
+     - Trade-ins, accepted (store credit) or declined
+     - Products: price, sold out, shown or hidden in the shop,
+       and Add a record, with its own cover picture
 
    The shop's base records are read from browse.html itself, and
    the seller's changes are saved on top through catalogue.js — so
@@ -15,7 +16,7 @@
 const sellerArea = document.getElementById('seller');
 
 const PAYMENT_NAMES = { cod: 'Cash on delivery', gcash: 'GCash', maya: 'Maya', card: 'Card', credit: 'Store credit' };
-const STATUS_NAMES = { processing: 'Processing', shipped: 'Shipped', delivered: 'Delivered' };
+const STATUS_NAMES = { processing: 'Processing', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled' };
 const FORMAT_LABELS = { vinyl: 'Vinyl LP', cd: 'CD', cassette: 'Cassette', boxset: 'Boxset' };
 
 const shortDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -38,7 +39,8 @@ function salesByRecord(orders) {
     return totals;
 }
 
-function renderOverview(orders) {
+function renderOverview(allOfThem) {
+    const orders = countedOrders(allOfThem);    // cancelled orders don't count
     const revenue = orders.reduce((sum, o) => sum + o.total, 0);
     const units = orders.reduce((sum, o) => sum + o.items.reduce((s, i) => s + i.qty, 0), 0);
     const toShip = orders.filter((o) => (o.status || 'processing') === 'processing').length;
@@ -100,7 +102,8 @@ function renderOrders(orders) {
         const records = order.items.map((i) => `${i.qty} × ${i.title}`).join(', ');
 
         const statusCell = el('td', 'seller-status-cell');
-        statusCell.appendChild(el('span', `order-status is-step-${ORDER_STATUSES.indexOf(status)}`, STATUS_NAMES[status]));
+        const badge = status === 'cancelled' ? 'is-cancelled' : `is-step-${ORDER_STATUSES.indexOf(status)}`;
+        statusCell.appendChild(el('span', `order-status ${badge}`, STATUS_NAMES[status]));
         const next = { processing: 'shipped', shipped: 'delivered' }[status];
         if (next) {
             const button = el('button', 'seller-action', `Mark ${next}`);
@@ -110,6 +113,18 @@ function renderOrders(orders) {
                 renderSales();
             });
             statusCell.appendChild(button);
+            // Until it's delivered, staff can cancel it
+            const cancel = el('button', 'seller-action seller-cancel', 'Cancel');
+            cancel.type = 'button';
+            cancel.setAttribute('aria-label', `Cancel order ${order.id}`);
+            cancel.addEventListener('click', () => askCancel(order, cancel));
+            statusCell.appendChild(cancel);
+        }
+        if (status === 'cancelled') {
+            tr.classList.add('is-cancelled');
+            const who = order.cancelledBy === 'customer' ? 'by the customer' : 'by staff';
+            statusCell.appendChild(el('span', 'seller-sub', `${who} · ${shortDate(order.cancelledAt)}`));
+            if (order.cancelReason) statusCell.title = order.cancelReason;
         }
 
         tr.append(orderCell, customerCell, el('td', 'seller-records', records), el('td', null, money(order.total)),
@@ -117,6 +132,48 @@ function renderOrders(orders) {
         return tr;
     }));
 }
+
+// Cancelling: a small dialog asks first, with a reason the customer sees
+const cancelDialog = document.getElementById('cancel-dialog');
+const cancelForm = document.getElementById('cancel-form');
+const cancelError = document.getElementById('cancel-error');
+let cancelling = null;          // { order, button } while the dialog is open
+
+function askCancel(order, button) {
+    cancelling = { order, button };
+    document.getElementById('cancel-title').textContent = `Cancel order ${order.id}?`;
+    const back = [order.credit ? `${money(order.credit)} store credit goes back to the customer` : '',
+        ['card', 'gcash', 'maya'].includes(order.payment.method) ? 'the payment will need refunding' : '']
+        .filter(Boolean).join(', and ');
+    document.getElementById('cancel-what').textContent =
+        `The records go back on the shelf${back ? `, ${back}` : ''}. The customer sees it on their My orders page. This can’t be undone.`;
+    cancelForm.reset();
+    cancelError.hidden = true;
+    cancelDialog.showModal();
+}
+
+cancelForm.addEventListener('submit', (e) => {
+    // The dialog's own Keep button closes it (method="dialog"); only Cancel order lands here
+    if (e.submitter && e.submitter.value === 'keep') return;
+    e.preventDefault();
+    try {
+        cancelOrder(cancelling.order.id, cancelForm.elements.reason.value);
+    } catch (err) {
+        cancelError.textContent = err.message;
+        cancelError.hidden = false;
+        return;
+    }
+    cancelDialog.close();
+    renderSales();
+});
+
+// Closed any way (Keep, Esc, or after cancelling): focus back on the Cancel
+// button pressed, or on the Orders tab once that row has no button any more
+cancelDialog.addEventListener('close', () => {
+    const button = cancelling && cancelling.button;
+    (button && button.isConnected ? button : document.getElementById('tab-orders')).focus();
+    cancelling = null;
+});
 
 /* =============================================================
    TRADE-INS
@@ -202,7 +259,61 @@ function renderSales() {
     renderOrders(orders);
     renderTradeIns();
     renderProducts();   // the "Sold" column follows the orders too
+    renderTabCounts(orders);
 }
+
+/* =============================================================
+   TABS
+   Overview, Orders, Trade-ins and Products, one at a time. The open
+   tab is kept in the address (seller.html#orders), so a reload or a
+   link opens the same tab, and Back goes to the tab before.
+   ============================================================= */
+
+const tabs = [...document.querySelectorAll('.seller-tabs [role="tab"]')];
+const tabName = (tab) => tab.id.replace('tab-', '');
+
+function showTab(name, { focus = false } = {}) {
+    const chosen = tabs.find((tab) => tabName(tab) === name) || tabs[0];
+    for (const tab of tabs) {
+        const on = tab === chosen;
+        tab.setAttribute('aria-selected', String(on));
+        tab.tabIndex = on ? 0 : -1;     // Tab lands on the open one; arrows move between them
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !on;
+    }
+    if (focus) chosen.focus();
+}
+
+// What's waiting, on the tab: orders to ship, trade-ins to decide
+function renderTabCounts(orders) {
+    const toShip = orders.filter((o) => (o.status || 'processing') === 'processing').length;
+    const pending = allTradeIns().filter((t) => t.status === 'pending').length;
+    for (const [id, count, what] of [['orders-count', toShip, 'to ship'], ['tradeins-count', pending, 'waiting']]) {
+        const badge = document.getElementById(id);
+        badge.hidden = count === 0;
+        badge.textContent = count;
+        badge.setAttribute('aria-label', `${count} ${what}`);
+    }
+}
+
+tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => {
+        if (tab.getAttribute('aria-selected') === 'true') return;
+        history.pushState(null, '', `#${tabName(tab)}`);
+        showTab(tabName(tab));
+    });
+    // Left / Right (and Home / End) move between tabs, as tab bars do
+    tab.addEventListener('keydown', (event) => {
+        const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (to === undefined) return;
+        event.preventDefault();
+        const next = tabs[(to + tabs.length) % tabs.length];
+        history.replaceState(null, '', `#${tabName(next)}`);
+        showTab(tabName(next), { focus: true });
+    });
+});
+
+window.addEventListener('popstate', () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
 
 /* =============================================================
    PRODUCTS
@@ -267,7 +378,7 @@ const productsError = document.getElementById('products-error');
 
 function renderProducts() {
     const body = document.querySelector('#seller-products tbody');
-    const sold = salesByRecord(allOrders());
+    const sold = salesByRecord(countedOrders(allOrders()));
     productsError.hidden = !baseProductsError;
     productsError.textContent = baseProductsError;
 
@@ -494,3 +605,18 @@ async function start() {
 }
 
 start();
+
+// Live updates (api.js): new orders and trade-ins, stock taken by sales,
+// or another staff member's edits show up without a reload
+// Only the parts that changed are drawn again, so the rest stays still
+window.addEventListener('shop:state', (e) => {
+    if (sellerArea.hidden) return;
+    const { changed } = e.detail;
+    if (changed.includes('orders')) {
+        renderSales();              // orders feed the overview, the Sold column and the counts
+        return;
+    }
+    if (changed.includes('tradeins') || changed.includes('credit')) renderTradeIns();
+    if (changed.includes('catalogue')) renderProducts();
+    if (changed.includes('tradeins')) renderTabCounts(allOrders());
+});

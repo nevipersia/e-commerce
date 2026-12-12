@@ -184,6 +184,18 @@ function setOrderStatus(accountId, orderId, status) {
     }
 }
 
+// Cancel an order. Shoppers can until it ships; staff until it's delivered,
+// with a reason the shopper sees. The server puts the records back on the
+// shelf and returns any store credit spent. Throws with a message to show.
+function cancelOrder(orderId, reason = '') {
+    api('POST', `/api/orders/${encodeURIComponent(orderId)}/cancel`, { reason });
+}
+
+const isCancelled = (order) => order.status === 'cancelled';
+
+// Orders that count towards sales, best sellers and the Sold column
+const countedOrders = (orders) => orders.filter((order) => !isCancelled(order));
+
 // Which record an order line was: "title|format" when the order saved it,
 // else "artist|shown name" (orders placed before that was kept). Used to
 // count sales per record without mixing up formats.
@@ -439,3 +451,20 @@ function showBagCount() {
     bagLinkCount.closest('a').setAttribute('aria-label', `Bag, ${count} ${count === 1 ? 'item' : 'items'} — go to checkout`);
 }
 showBagCount();
+
+/* ---------- Live updates (api.js) ----------
+   Signed in or out, or made staff or not, in another tab or by staff:
+   every page depends on who's signed in, so load it again. Otherwise
+   keep the top bar's name and bag count up to date. */
+const signedInAs = (account) => (account ? `${account.id}|${account.role}` : '');
+const pageSignedInAs = signedInAs(currentAccount());
+
+window.addEventListener('shop:state', (e) => {
+    if (signedInAs(currentAccount()) !== pageSignedInAs) {
+        location.reload();
+        return;
+    }
+    const { changed } = e.detail;
+    if (changed.includes('account')) mountAccountChip(document.getElementById('account-chip'), thisPage);
+    if (changed.includes('bag')) showBagCount();
+});

@@ -6,7 +6,13 @@
    The status is whatever the seller last set on the Seller
    dashboard: Processing until they mark it Shipped, then Delivered.
    The arrival date is an estimate from the delivery speed. Once an
-   order is delivered, each record in it can be reviewed.
+   order is delivered, each record in it can be reviewed. Until it
+   ships, the shopper can cancel it; staff can cancel it until it's
+   delivered. A cancelled order stays listed, marked Cancelled.
+
+   Each order is a collapsed row (number, date, records, total,
+   status) that opens to show everything else, so a long history
+   stays short. The newest order still on its way starts open.
    ============================================================= */
 
 const list = document.getElementById('orders-list');
@@ -30,12 +36,51 @@ function statusOf(order) {
 
 const longDate = (d) => d.toLocaleDateString('en-PH', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
-function paymentText(payment, total) {
+function paymentText(payment, total, cancelled) {
+    if (cancelled) {
+        if (payment.method === 'cod') return 'Cash on delivery — nothing to pay';
+        if (payment.method === 'credit') return 'Paid with store credit — it’s back on your account';
+        const how = payment.method === 'card' ? `card ending ${payment.last4}` : (payment.method === 'gcash' ? 'GCash' : 'Maya');
+        return `Refund due to your ${how} · ref ${payment.reference}`;
+    }
     if (payment.method === 'credit') return 'Paid in full with store credit';
     if (payment.method === 'cod') return `Cash on delivery — ${money(total)} due on arrival`;
     if (payment.method === 'card') return `Card ending ${payment.last4} · ref ${payment.reference}`;
     const wallet = payment.method === 'gcash' ? 'GCash' : 'Maya';
     return `${wallet} · ref ${payment.reference}`;
+}
+
+/* ---------- Collapsible order rows ---------- */
+// Which orders are open. Kept across redraws (live updates, cancelling,
+// saving a review) so nothing snaps shut under the shopper.
+const openOrders = new Set();
+let firstRender = true;
+
+// The row: a <details> whose <summary> is the always-visible line, and
+// `body` holds the rest, shown when it's opened
+function orderShell(order, badgeClass, badgeText) {
+    const card = el('details', `panel order${isCancelled(order) ? ' is-cancelled' : ''}`);
+    card.id = `order-${order.id}`;
+    card.open = openOrders.has(order.id);
+    card.addEventListener('toggle', () => {
+        if (card.open) openOrders.add(order.id); else openOrders.delete(order.id);
+    });
+
+    const records = order.items.reduce((n, item) => n + item.qty, 0);
+    const summary = el('summary', 'order-head');
+    const titles = el('div', 'order-titles');
+    titles.append(
+        el('h2', null, `Order ${order.id}`),
+        el('p', 'order-date', `Placed ${longDate(new Date(order.placedAt))} · ` +
+            `${records} ${records === 1 ? 'record' : 'records'} · ${money(order.total)}`)
+    );
+    const chevron = el('span', 'order-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+    summary.append(titles, el('span', `order-status ${badgeClass}`, badgeText), chevron);
+
+    const body = el('div', 'order-body');
+    card.append(summary, body);
+    return { card, body };
 }
 
 /* ---------- Reviews ---------- */
@@ -139,18 +184,89 @@ function reviewForm(order, item, existing) {
     return form;
 }
 
-function renderOrder(order) {
-    const { step, due } = statusOf(order);
-    const card = el('article', 'panel order');
+// Under an order that hasn't shipped: Cancel order, which asks first (a small
+// form, so a live update doesn't redraw the page while it's open)
+function cancelBlock(order) {
+    const box = el('div', 'order-cancel');
+    const open = el('button', 'btn btn-ghost', 'Cancel order');
+    open.type = 'button';
+    box.append(open);
 
-    // Heading: order number, date, status
-    const head = el('header', 'order-head');
-    const titles = el('div');
-    titles.append(
-        el('h2', null, `Order ${order.id}`),
-        el('p', 'order-date', `Placed ${longDate(new Date(order.placedAt))}`)
-    );
-    head.append(titles, el('span', `order-status is-step-${step}`, STEPS[step]));
+    open.addEventListener('click', () => {
+        const form = el('form', 'order-cancel-ask');
+        const back = [order.credit ? `${money(order.credit)} store credit comes back to your account` : '',
+            ['card', 'gcash', 'maya'].includes(order.payment.method) ? 'the payment is refunded' : '']
+            .filter(Boolean).join(', and ');
+        form.append(el('p', null, `Cancel order ${order.id}? The records go back on the shelf${back ? `, ${back}` : ''}. This can’t be undone.`));
+        const error = el('p', 'form-error');
+        error.setAttribute('role', 'alert');
+        error.hidden = true;
+        const yes = el('button', 'btn btn-primary', 'Yes, cancel it');
+        yes.type = 'submit';
+        const keep = el('button', 'btn btn-ghost', 'Keep my order');
+        keep.type = 'button';
+        const row = el('div', 'button-row');
+        row.append(yes, keep);
+        form.append(error, row);
+
+        keep.addEventListener('click', () => {
+            form.replaceWith(box);
+            open.focus();
+        });
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            try {
+                cancelOrder(order.id);
+            } catch (err) {
+                error.textContent = err.message;
+                error.hidden = false;
+                return;
+            }
+            render();
+        });
+        box.replaceWith(form);
+        keep.focus();
+    });
+    return box;
+}
+
+function renderCancelledOrder(order) {
+    const { card, body } = orderShell(order, 'is-cancelled', 'Cancelled');
+
+    const who = order.cancelledBy === 'staff' ? 'by the shop' : 'by you';
+    const note = el('p', 'order-arrival', `Cancelled ${who} on ${longDate(new Date(order.cancelledAt))}`);
+    body.append(note);
+    if (order.cancelReason) body.append(el('p', 'order-cancel-reason', `Reason: ${order.cancelReason}`));
+
+    const items = el('ul', 'drawer-list order-items');
+    order.items.forEach((item) => {
+        const li = el('li');
+        const img = el('img');
+        img.src = item.image;
+        img.alt = '';
+        const text = el('div', 'drawer-item-text');
+        text.append(el('p', 'artist', item.artist), el('p', 'name', item.title),
+            el('p', 'line-price', `${item.qty} × ${money(item.price)}`));
+        li.append(img, text);
+        items.appendChild(li);
+    });
+
+    const details = el('dl', 'order-details');
+    [['Payment', paymentText(order.payment, order.total, true)], ['Total', money(order.total)]]
+        .forEach(([label, value]) => {
+            const row = el('div');
+            row.append(el('dt', null, label), el('dd', null, value));
+            details.appendChild(row);
+        });
+    body.append(items, details);
+    return card;
+}
+
+function renderOrder(order) {
+    if (isCancelled(order)) return renderCancelledOrder(order);
+    const { step, due } = statusOf(order);
+    // The row: order number, date, records, total, status
+    const { card, body } = orderShell(order, `is-step-${step}`, STEPS[step]);
 
     // Progress: Processing → Shipped → Delivered
     const progress = el('ol', 'order-progress');
@@ -209,7 +325,8 @@ function renderOrder(order) {
             details.appendChild(row);
         });
 
-    card.append(head, progress, arrival, items, totals, details);
+    body.append(progress, arrival, items, totals, details);
+    if (step === 0) body.append(cancelBlock(order));      // not shipped yet
     return card;
 }
 
@@ -229,7 +346,23 @@ function render() {
     subtitle.textContent = orders.length
         ? `${orders.length} ${orders.length === 1 ? 'order' : 'orders'}, newest first.`
         : 'Nothing ordered yet.';
+    // First time in: open the newest order still on its way (or the one a
+    // link like orders.html#VND-123ABC points at)
+    if (firstRender) {
+        firstRender = false;
+        const linked = orders.find((o) => location.hash.slice(1) === o.id);
+        const onItsWay = orders.find((o) => !isCancelled(o) && statusOf(o).step < STEPS.length - 1);
+        if (linked || onItsWay) openOrders.add((linked || onItsWay).id);
+    }
     orders.forEach((order) => list.appendChild(renderOrder(order)));
 }
 
 render();
+
+// Live updates (api.js): staff marking an order shipped or delivered shows
+// here without a reload. Not while a review is being written, so it isn't lost.
+window.addEventListener('shop:state', (e) => {
+    if (!e.detail.changed.some((part) => ['orders', 'reviews'].includes(part))) return;
+    if (list.querySelector('form')) return;
+    render();
+});

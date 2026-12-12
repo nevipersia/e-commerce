@@ -1,9 +1,8 @@
 /* =============================================================
    CATALOGUE CHANGES
    The records in browse.html are the shop's base catalogue. The
-   seller's changes from the dashboard are kept by the server on top
-   (products / product_edits in the database):
-     edits  — per record: a new price, sold out, hidden, or the stock left
+   server's products table has the shop as it is now, laid on top:
+     edits  — per record: its price now, the stock left, sold out, hidden
      added  — whole new records, with their picture as a data: URL
    On the Browse page these are applied to the grid before
    browse.js reads the cards, so filters, sorting and the bag all
@@ -35,10 +34,10 @@ function removeProduct(key) {
 }
 
 /* ---------- Stock ----------
-   Each record starts with the stock on its card (data-stock, or `stock`
-   on a record the seller added). Once anything sells, or the seller
-   changes the count, what's left lives in edits[key].stock. A record
-   with nothing left is sold out on its own. */
+   The server sends what's left of each record in edits[key].stock
+   (it takes stock off as orders are placed, and the seller can change
+   it). The card's data-stock is only a fallback. A record with nothing
+   left is sold out on its own. */
 
 // What's left: the saved count, else the starting stock. A record with no
 // count at all (older data) never runs out.
@@ -174,6 +173,46 @@ function markLowStock(card, left) {
     flag.textContent = `Only ${left} left`;
 }
 
+// Which records are hidden and which were added: if this changes, the grid
+// needs building again (a reload), not just new prices and flags
+function catalogueShape() {
+    const { edits, added } = catalogueChanges();
+    return JSON.stringify({
+        hidden: Object.keys(edits).filter((key) => edits[key].hidden).sort(),
+        added: added.map((p) => productKey(p.title, p.format)).sort()
+    });
+}
+let shownShape = '';
+
+// A card's price, stock left and sold-out / low-stock flag, from its edit.
+// The card's own flag (Exclusive, Limited…) is remembered so it comes back
+// when the record is in stock again.
+function markCard(card, edit) {
+    const flag = card.querySelector('.flag');
+    if (!('flagText' in card.dataset)) card.dataset.flagText = flag ? flag.textContent : '';
+    card.classList.remove('is-sold-out');
+    if (flag && card.dataset.flagText) {
+        flag.textContent = card.dataset.flagText;
+        flag.classList.remove('is-low');
+    } else if (flag) {
+        flag.remove();
+    }
+    const add = card.querySelector('.add');
+    add.disabled = false;
+    add.textContent = 'Add to crate';
+
+    if (Number.isFinite(edit.price)) {
+        card.dataset.price = edit.price;
+        card.querySelector('.price').textContent = money(edit.price);
+    }
+    // data-stock stays as written; data-left is what's left now
+    const left = stockFrom(edit, card.dataset.stock);
+    if (Number.isFinite(left)) card.dataset.left = left;
+    else delete card.dataset.left;
+    if (edit.soldOut || left <= 0) markSoldOut(card);
+    else if (left <= 3) markLowStock(card, left);
+}
+
 // Turn the Browse grid into the shop as the seller has left it
 function applyCatalogue(grid) {
     const { edits, added } = catalogueChanges();
@@ -181,21 +220,21 @@ function applyCatalogue(grid) {
 
     grid.querySelectorAll('.card').forEach((card) => {
         const edit = edits[productKey(card.dataset.title, card.dataset.format)] || {};
-        if (edit.hidden) {
-            card.remove();
-            return;
-        }
-        if (Number.isFinite(edit.price)) {
-            card.dataset.price = edit.price;
-            card.querySelector('.price').textContent = money(edit.price);
-        }
-
-        // data-stock stays the starting stock; data-left is what's left now
-        const left = stockFrom(edit, card.dataset.stock);
-        if (Number.isFinite(left)) card.dataset.left = left;
-        if (edit.soldOut || left <= 0) markSoldOut(card);
-        else if (left <= 3) markLowStock(card, left);
+        if (edit.hidden) card.remove();
+        else markCard(card, edit);
     });
+    shownShape = catalogueShape();
+}
+
+// The shop changed while the page was open (api.js): new prices, stock and
+// flags on the cards already there. Returns false when records were hidden,
+// shown again or added, which this can't do in place.
+function refreshCatalogue(grid) {
+    const { edits } = catalogueChanges();
+    grid.querySelectorAll('.card').forEach((card) => {
+        markCard(card, edits[productKey(card.dataset.title, card.dataset.format)] || {});
+    });
+    return catalogueShape() === shownShape;
 }
 
 const FORMAT_NAMES = { vinyl: 'vinyl', cd: 'CD', cassette: 'cassette', boxset: 'box set' };

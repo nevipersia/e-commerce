@@ -13,8 +13,8 @@
 
 {# The role dropdown: a plain form that comes back to this same view #}
 {% macro role_cell(r, back) -%}
-    {%- if r.id == me -%}<span class="db-locked">{{ r.role }} · that’s you</span>
-    {%- elif r.id in demo_ids -%}<span class="db-locked">{{ r.role }} · demo account</span>
+    {#- Your own account and the demo accounts can't be changed: just the role -#}
+    {%- if r.id == me or r.id in demo_ids -%}<span class="db-locked">{{ r.role }}</span>
     {%- else -%}
     <form class="role-form" method="post" action="/list/accounts/{{ r.id }}/role">
         <input type="hidden" name="back" value="{{ back }}">
@@ -34,6 +34,7 @@
 {# A value as the table and the panel show it #}
 {% macro show(c, v, full=false) -%}
     {%- if v is none or v == "" -%}<span class="db-muted">—</span>
+    {%- elif c in yes_no and v is number -%}{{ "Yes" if v else "No" }}
     {%- elif c in pictures -%}<img class="db-thumb{% if full %} db-thumb-big{% endif %}" src="{{ v }}" alt="">
     {%- elif c in money and v is number -%}{{ v|pesos }}
     {%- elif c.endswith("_at") or c == "date" -%}{{ v|ph_time }}
@@ -132,8 +133,6 @@
             <dd>
                 {% if c in links and row[c] and t.name != links[c] %}
                 <a href="{{ url_for('list_page', table=links[c], q=row[c]) }}">{{ row[c] }} → {{ links[c] }}</a>
-                {% elif t.name == "product_edits" and c == "key" %}
-                <a href="{{ url_for('list_page', table='products', q=row[c]) }}">{{ row[c] }} → products</a>
                 {% elif t.name == "accounts" and c == "role" %}
                 {{ role_cell(row, here(row.rowid_)) }}
                 {% else %}

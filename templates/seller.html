@@ -16,6 +16,18 @@
         </section>
 
         <div class="seller" id="seller" hidden>
+            <!-- The dashboard's four parts, one at a time (seller.js switches
+                 them, and keeps the open one in the address: #orders etc.) -->
+            <div class="seller-tabs" role="tablist" aria-label="Dashboard">
+                <button type="button" role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true">Overview</button>
+                <button type="button" role="tab" id="tab-orders" aria-controls="panel-orders" aria-selected="false" tabindex="-1">
+                    Orders <span class="seller-tab-count" id="orders-count" hidden></span></button>
+                <button type="button" role="tab" id="tab-tradeins" aria-controls="panel-tradeins" aria-selected="false" tabindex="-1">
+                    Trade-ins <span class="seller-tab-count" id="tradeins-count" hidden></span></button>
+                <button type="button" role="tab" id="tab-products" aria-controls="panel-products" aria-selected="false" tabindex="-1">Products</button>
+            </div>
+
+            <div class="seller-panel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
             <!-- ============ Sales overview ============ -->
             <section class="seller-section" aria-labelledby="overview-title">
                 <h2 class="seller-heading" id="overview-title">Sales overview</h2>
@@ -26,6 +38,9 @@
                 </div>
             </section>
 
+            </div>
+
+            <div class="seller-panel" role="tabpanel" id="panel-orders" aria-labelledby="tab-orders" hidden>
             <!-- ============ Orders ============ -->
             <section class="seller-section" aria-labelledby="seller-orders-title">
                 <h2 class="seller-heading" id="seller-orders-title">Orders</h2>
@@ -48,6 +63,27 @@
                 <p class="panel-note seller-empty" id="seller-orders-empty" hidden>No orders yet. They'll appear here as customers check out.</p>
             </section>
 
+            <!-- Asks before an order is cancelled (seller.js askCancel) -->
+            <dialog class="seller-dialog" id="cancel-dialog" aria-labelledby="cancel-title">
+                <form method="dialog" id="cancel-form">
+                    <h2 id="cancel-title">Cancel this order?</h2>
+                    <p id="cancel-what"></p>
+                    <label class="field" for="cancel-reason">
+                        <span>Reason for the customer <em>(optional)</em></span>
+                        <textarea id="cancel-reason" name="reason" rows="2" maxlength="200"
+                                  placeholder="e.g. The last copy was damaged in the shop"></textarea>
+                    </label>
+                    <p class="form-error" id="cancel-error" role="alert" hidden></p>
+                    <div class="button-row">
+                        <button type="submit" class="btn btn-primary" value="cancel">Cancel order</button>
+                        <button type="submit" class="btn btn-ghost" value="keep" formnovalidate>Keep it</button>
+                    </div>
+                </form>
+            </dialog>
+
+            </div>
+
+            <div class="seller-panel" role="tabpanel" id="panel-tradeins" aria-labelledby="tab-tradeins" hidden>
             <!-- ============ Trade-ins ============ -->
             <section class="seller-section" aria-labelledby="tradeins-title">
                 <h2 class="seller-heading" id="tradeins-title">Trade-ins</h2>
@@ -57,6 +93,9 @@
                 <p class="field-hint" id="tradeins-status" aria-live="polite"></p>
             </section>
 
+            </div>
+
+            <div class="seller-panel" role="tabpanel" id="panel-products" aria-labelledby="tab-products" hidden>
             <!-- ============ Products ============ -->
             <section class="seller-section" aria-labelledby="products-title">
                 <h2 class="seller-heading" id="products-title">Products</h2>
@@ -143,6 +182,7 @@
                     <p class="field-hint" id="add-done" aria-live="polite"></p>
                 </form>
             </section>
+            </div>
         </div>
     </main>
 {% endblock %}

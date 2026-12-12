@@ -983,3 +983,31 @@ renderBag();
 const linkedRecord = new URLSearchParams(location.search).get('record');
 const linkedCard = cards.find((card) => productKey(card.dataset.title, card.dataset.format) === linkedRecord);
 if (linkedCard && grid.contains(linkedCard)) openViewer(linkedCard);
+
+/* ---------- Live updates (api.js) ----------
+   New prices, stock and sold-out flags appear on the cards as they
+   change, and the bag follows (another tab, or checkout elsewhere).
+   Records hidden, shown again or added need the grid built afresh, so
+   for those a note offers a reload rather than jumping the page. */
+function offerReload() {
+    if (document.getElementById('live-note')) return;
+    const note = document.createElement('p');
+    note.id = 'live-note';
+    note.className = 'live-note';
+    note.setAttribute('role', 'status');
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.textContent = 'Show them';
+    reload.addEventListener('click', () => location.reload());
+    note.append('The shop’s records have changed. ', reload);
+    document.querySelector('.shop-main').prepend(note);
+}
+
+window.addEventListener('shop:state', (e) => {
+    const { changed } = e.detail;
+    if (changed.includes('catalogue')) {
+        if (!refreshCatalogue(grid)) offerReload();
+        render();
+    }
+    if (changed.includes('catalogue') || changed.includes('bag')) reloadBag();
+});

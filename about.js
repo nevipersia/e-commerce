@@ -37,7 +37,7 @@ async function shopRecords() {
 // Copies sold per record, most first, keyed by saleKey() (account.js)
 function unitsSold() {
     const units = {};
-    allOrders().forEach((order) => order.items.forEach((item) => {
+    countedOrders(allOrders()).forEach((order) => order.items.forEach((item) => {
         const key = saleKey(item);
         units[key] = (units[key] || 0) + item.qty;
     }));
@@ -230,3 +230,11 @@ document.querySelectorAll('.best-item audio').forEach((audio) => {
 
 showBestSellers();
 updateOpenNow();
+
+// Live updates (api.js): the best sellers follow new orders. Not while one
+// of their songs is playing, since redrawing would cut it off.
+window.addEventListener('shop:state', (e) => {
+    if (!e.detail.changed.some((part) => ['orders', 'sales', 'catalogue'].includes(part))) return;
+    if ([...bestList.querySelectorAll('audio')].some((audio) => !audio.paused)) return;
+    showBestSellers();
+});

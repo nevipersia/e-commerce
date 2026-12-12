@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parent
 DB_DIR = ROOT / "db"
 DB_FILES = {
     "accounts": DB_DIR / "accounts.db",   # accounts
-    "products": DB_DIR / "products.db",   # products, product_edits
+    "products": DB_DIR / "products.db",   # products
     "orders":   DB_DIR / "orders.db",     # bags, orders, order_items
     "reviews":  DB_DIR / "reviews.db",    # reviews
     "tradeins": DB_DIR / "tradeins.db",   # tradeins
@@ -179,28 +179,21 @@ def save_added_product(product):
          " tracks, spotify, image, created_at) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?);",
          (product["key"], product["title"], product["artist"], product["format"], product["label"],
           product["price"], product["stock"], product["description"], product["tracks"],
-          product["spotify"], product["image"], now())),
-        ("DELETE FROM product_edits WHERE key = ?;", (product["key"],)))
+          product["spotify"], product["image"], now())))
 
 
 def delete_added_product(key):
     """Only records added on the dashboard can be removed. False if there was none."""
-    return run(("DELETE FROM product_edits WHERE key = ?;", (key,)),
-               ("DELETE FROM products WHERE key = ? AND added = 1;", (key,))) > 0
+    return run(("DELETE FROM products WHERE key = ? AND added = 1;", (key,))) > 0
 
 
-def get_product_edit(key):
-    return query_one("SELECT * FROM product_edits WHERE key = ?;", (key,))
-
-
-def get_product_edits():
-    return query("SELECT * FROM product_edits;")
+def get_products():
+    return query("SELECT * FROM products;")
 
 
 def save_product_edit(key, change):
-    """The seller's change to one record: any of price, stock, sold_out, hidden."""
-    run(("INSERT OR IGNORE INTO product_edits(key) VALUES(?);", (key,)),
-        *((f"UPDATE product_edits SET {column} = ? WHERE key = ?;", (change[column], key))
+    """The seller's change to one record, written over its row: any of price, stock, sold_out, hidden."""
+    run(*((f"UPDATE products SET {column} = ? WHERE key = ?;", (change[column], key))
           for column in ("price", "stock", "sold_out", "hidden") if column in change))
 
 
@@ -228,9 +221,8 @@ def save_order(order, lines):
         # At 0 left, the record shows as sold out
         if line["left"] is not None:
             statements.append((
-                "INSERT INTO product_edits(key, stock) VALUES(?,?)"
-                " ON CONFLICT(key) DO UPDATE SET stock = excluded.stock;",
-                (f"{line['product_title']}|{line['format']}", max(0, line["left"] - line["qty"])),
+                "UPDATE products SET stock = ? WHERE key = ?;",
+                (max(0, line["left"] - line["qty"]), f"{line['product_title']}|{line['format']}"),
             ))
     if order["account_id"] and order["credit"]:
         statements.append(("UPDATE accounts SET credit = credit - ? WHERE id = ?;",
@@ -259,6 +251,32 @@ def get_order_items():
     for row in query("SELECT * FROM order_items ORDER BY order_id, line;"):
         items.setdefault(row["order_id"], []).append(row)
     return items
+
+
+def cancel_order(order_id, allowed, by, reason=""):
+    """Cancel an order that is still at one of the `allowed` statuses, and undo
+    what placing it did: the records go back on the shelf and any store credit
+    spent goes back to the customer. All at once, so it can't half-happen.
+    False if there's no such order or it has moved past `allowed`."""
+    con = connect()
+    cur = con.cursor()
+    marks = ",".join("?" * len(allowed))
+    cur.execute(f"UPDATE orders SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancel_reason = ?"
+                f" WHERE id = ? AND status IN ({marks});", (now(), by, reason or None, order_id, *allowed))
+    if cur.rowcount == 0:
+        con.close()
+        return False
+    # Back on the shelf (records that never run out have no count to change)
+    for title, fmt, qty in cur.execute("SELECT product_title, format, qty FROM order_items"
+                                       " WHERE order_id = ? AND product_title IS NOT NULL;", (order_id,)).fetchall():
+        cur.execute("UPDATE products SET stock = stock + ? WHERE key = ? AND stock IS NOT NULL;",
+                    (qty, f"{title}|{fmt}"))
+    account_id, credit = cur.execute("SELECT account_id, credit FROM orders WHERE id = ?;", (order_id,)).fetchone()
+    if account_id and credit:
+        cur.execute("UPDATE accounts SET credit = credit + ? WHERE id = ?;", (credit, account_id))
+    con.commit()
+    con.close()
+    return True
 
 
 def set_order_status(order_id, status):
@@ -325,7 +343,7 @@ def decide_tradein(tradein, accept, offer):
 # The tables /list shows, in this order, and the file each is kept in. Table
 # names can't be ? parameters, so only names from this list ever go into the SQL.
 LIST_TABLES = {"orders": "orders", "order_items": "orders", "accounts": "accounts",
-               "bags": "orders", "products": "products", "product_edits": "products",
+               "bags": "orders", "products": "products",
                "reviews": "reviews", "tradeins": "tradeins"}
 HIDDEN_COLUMNS = {"password_hash"}     # never shown, even to staff
 
@@ -337,12 +355,12 @@ LIST_SUMMARY = {
     "order_items":   ["order_id", "line", "title", "format", "qty", "price"],
     "accounts":      ["first_name", "last_name", "email", "role", "credit", "created_at"],
     "bags":          ["visitor", "updated_at"],
-    "products":      ["title", "artist", "format", "price", "stock", "added"],
-    "product_edits": ["key", "price", "stock", "sold_out", "hidden"],
+    "products":      ["title", "artist", "format", "price", "stock", "sold_out", "hidden"],
     "reviews":       ["name", "author", "rating", "date"],
     "tradeins":      ["id", "customer_name", "records", "estimate", "offer", "status"],
 }
 MONEY_COLUMNS = {"price", "subtotal", "shipping", "credit", "total", "estimate", "offer"}
+YES_NO_COLUMNS = {"sold_out", "hidden", "added"}    # saved as 1 / 0, shown as Yes / No
 PICTURE_COLUMNS = {"image", "photo"}     # data: URLs or paths: shown as pictures, never searched
 LIST_PAGE_SIZE = 25
 
@@ -479,7 +497,9 @@ cur.execute("""CREATE TABLE IF NOT EXISTS orders.bags(
 );""")
 
 # Every record the shop sells: the Browse page's cards (added = 0), copied in
-# below, and the ones the seller adds on the dashboard (added = 1)
+# below, and the ones the seller adds on the dashboard (added = 1).
+# price and stock are the record as it is now: the dashboard changes them
+# straight away, and checkout takes what's bought off stock.
 cur.execute("""CREATE TABLE IF NOT EXISTS products.products(
     key         TEXT PRIMARY KEY,                      -- "title|format"
     title       TEXT NOT NULL,
@@ -487,23 +507,36 @@ cur.execute("""CREATE TABLE IF NOT EXISTS products.products(
     format      TEXT NOT NULL,
     label       TEXT NOT NULL,
     price       INTEGER NOT NULL,
-    stock       INTEGER,                               -- starting stock; NULL = never runs out
+    stock       INTEGER,                               -- left now; NULL = never runs out
     added       INTEGER NOT NULL DEFAULT 0,
     description TEXT NOT NULL DEFAULT '',
     tracks      TEXT NOT NULL DEFAULT '',
     spotify     TEXT NOT NULL DEFAULT '',
     image       TEXT NOT NULL DEFAULT '',              -- data: URL for added records
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    sold_out    INTEGER NOT NULL DEFAULT 0,
+    hidden      INTEGER NOT NULL DEFAULT 0
 );""")
 
-# The seller's changes to a record, and what's left in stock
-cur.execute("""CREATE TABLE IF NOT EXISTS products.product_edits(
-    key      TEXT PRIMARY KEY,
-    price    INTEGER,
-    sold_out INTEGER NOT NULL DEFAULT 0,
-    hidden   INTEGER NOT NULL DEFAULT 0,
-    stock    INTEGER                                   -- left now; NULL = still the starting stock
-);""")
+# Older shops kept the seller's changes apart: in a product_edits table, or in
+# price_now / stock_left columns beside price and stock. Write those changes
+# over price and stock, then drop the table and the columns.
+have = {c[1] for c in cur.execute("PRAGMA products.table_info(products);")}
+for column in ("sold_out", "hidden"):
+    if column not in have:
+        cur.execute(f"ALTER TABLE products.products ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;")
+if {"price_now", "stock_left"} <= have:
+    cur.execute("UPDATE products.products SET price = COALESCE(price_now, price), stock = COALESCE(stock_left, stock);")
+    cur.execute("ALTER TABLE products.products DROP COLUMN price_now;")
+    cur.execute("ALTER TABLE products.products DROP COLUMN stock_left;")
+if cur.execute("SELECT 1 FROM products.sqlite_master WHERE type = 'table' AND name = 'product_edits';").fetchone():
+    cur.execute("""UPDATE products.products SET
+        price    = COALESCE((SELECT e.price FROM products.product_edits e WHERE e.key = products.key), price),
+        stock    = COALESCE((SELECT e.stock FROM products.product_edits e WHERE e.key = products.key), stock),
+        sold_out = (SELECT e.sold_out FROM products.product_edits e WHERE e.key = products.key),
+        hidden   = (SELECT e.hidden   FROM products.product_edits e WHERE e.key = products.key)
+        WHERE key IN (SELECT key FROM products.product_edits);""")
+    cur.execute("DROP TABLE products.product_edits;")
 
 cur.execute("""CREATE TABLE IF NOT EXISTS orders.orders(
     id                TEXT PRIMARY KEY,                -- "VND-XXXXXX"
@@ -521,10 +554,18 @@ cur.execute("""CREATE TABLE IF NOT EXISTS orders.orders(
     payment_reference TEXT,
     payment_last4     TEXT,
     address           TEXT NOT NULL,
-    status            TEXT NOT NULL DEFAULT 'processing',  -- processing, shipped, delivered
+    status            TEXT NOT NULL DEFAULT 'processing',  -- processing, shipped, delivered, cancelled
     shipped_at        TEXT,
-    delivered_at      TEXT
+    delivered_at      TEXT,
+    cancelled_at      TEXT,
+    cancelled_by      TEXT,                            -- 'customer' or 'staff'
+    cancel_reason     TEXT                             -- staff's reason, shown to the customer
 );""")
+# Shops made before orders could be cancelled: add those three columns
+have = {c[1] for c in cur.execute("PRAGMA orders.table_info(orders);")}
+for column in ("cancelled_at", "cancelled_by", "cancel_reason"):
+    if column not in have:
+        cur.execute(f"ALTER TABLE orders.orders ADD COLUMN {column} TEXT;")
 
 cur.execute("""CREATE TABLE IF NOT EXISTS orders.order_items(
     order_id      TEXT NOT NULL REFERENCES orders(id),
@@ -578,14 +619,16 @@ for a in DEMO_ACCOUNTS:
          json.dumps(a["address"]) if a["address"] else None, now()),
     )
 
-# The Browse page's cards, so the server can check prices and stock.
-# Editing a card there updates its row here on the next start.
+# The Browse page's cards, so the server can check prices and stock. A new
+# card is added with its price and stock; after that the price and stock here
+# are the shop's own (the dashboard changes them), so only a card's artist and
+# label still follow browse.html on the next start.
 for p in read_browse_cards():
     cur.execute(
         "INSERT INTO products(key, title, artist, format, label, price, stock, added, created_at)"
         " VALUES(?,?,?,?,?,?,?,0,?)"
-        " ON CONFLICT(key) DO UPDATE SET artist = excluded.artist, label = excluded.label,"
-        " price = excluded.price, stock = excluded.stock WHERE products.added = 0;",
+        " ON CONFLICT(key) DO UPDATE SET artist = excluded.artist, label = excluded.label"
+        " WHERE products.added = 0;",
         (p["key"], p["title"], p["artist"], p["format"], p["label"], p["price"], p["stock"], now()),
     )
 
@@ -722,6 +765,10 @@ def order_json(row, items):
         order["shippedAt"] = row["shipped_at"]
     if row["delivered_at"]:
         order["deliveredAt"] = row["delivered_at"]
+    if row["cancelled_at"]:
+        order["cancelledAt"] = row["cancelled_at"]
+        order["cancelledBy"] = row["cancelled_by"]
+        order["cancelReason"] = row["cancel_reason"] or ""
     return order
 
 
@@ -746,10 +793,10 @@ def tradein_json(t):
 def catalogue_json():
     """The seller's changes in the shape catalogue.js uses: { edits, added }."""
     edits = {}
-    for e in get_product_edits():
-        edit = {}
-        if e["price"] is not None:
-            edit["price"] = e["price"]
+    # Every record's price and stock as the shop has them now, laid over
+    # what's written on the Browse page's cards
+    for e in get_products():
+        edit = {"price": e["price"]}
         if e["sold_out"]:
             edit["soldOut"] = True
         if e["hidden"]:
@@ -788,7 +835,8 @@ def state():
         "bag": get_bag(visitor_id()),
         "orders": orders,
         # About's best sellers count every sale, but shoppers only need the records
-        "sales": [{"placedAt": o["placedAt"], "items": o["items"]} for o in every_order],
+        "sales": [{"placedAt": o["placedAt"], "items": o["items"]} for o in every_order
+                  if o["status"] != "cancelled"],
         "reviews": [review_json(r) for r in get_reviews()],
         "tradeins": [tradein_json(t) for t in tradeins],
         "credit": credit,
@@ -927,11 +975,9 @@ def product_now(key):
     product = get_product(key)
     if product is None:
         return None
-    edit = get_product_edit(key)
-    price = edit["price"] if edit and edit["price"] is not None else product["price"]
-    left = edit["stock"] if edit and edit["stock"] is not None else product["stock"]
-    buyable = not (edit and (edit["hidden"] or edit["sold_out"])) and (left is None or left > 0)
-    return {"price": price, "left": left, "buyable": buyable}
+    left = product["stock"]
+    buyable = not (product["hidden"] or product["sold_out"]) and (left is None or left > 0)
+    return {"price": product["price"], "left": left, "buyable": buyable}
 
 
 PAYMENTS = {"cod", "gcash", "maya", "card", "credit"}
@@ -1030,8 +1076,38 @@ def update_order_status(order_id):
     status = body().get("status")
     if status not in ORDER_STATUSES:
         raise ApiError("Unknown status.")
-    if not set_order_status(order_id, status):
+    order = get_order(order_id)
+    if order is None:
         raise ApiError("No such order.", 404)
+    if order["status"] == "cancelled":
+        raise ApiError("That order was cancelled, so it can't be shipped or delivered.", 409)
+    set_order_status(order_id, status)
+    return with_state()
+
+
+CANCEL_REASON_MAX = 200
+
+
+@app.post("/api/orders/<order_id>/cancel")
+def cancel_order_route(order_id):
+    """Staff can cancel an order until it's delivered, with a reason the
+    customer sees. A customer can cancel their own order until it ships."""
+    account = require_account("Sign in to cancel an order.")
+    order = get_order(order_id)
+    staff = account["role"] == "seller"
+    if order is None or not (staff or order["account_id"] == account["id"]):
+        raise ApiError("That isn't one of your orders.", 404)
+    if order["status"] == "cancelled":
+        raise ApiError("That order is already cancelled.", 409)
+    if staff:
+        reason = str(body().get("reason") or "").strip()[:CANCEL_REASON_MAX]
+        done = cancel_order(order_id, ("processing", "shipped"), "staff", reason)
+        problem = "That order has been delivered, so it can't be cancelled."
+    else:
+        done = cancel_order(order_id, ("processing",), "customer")
+        problem = "That order has already shipped, so it can't be cancelled. Get in touch through the Contact page."
+    if not done:
+        raise ApiError(problem, 409)
     return with_state()
 
 
@@ -1286,7 +1362,7 @@ def list_page():
     locked = DEMO_IDS | {account["id"]}
     return render_template("list.html", page="list", sidebar=list_sidebar(), table=table, search=search,
                            row=row, lines=lines, locked=locked, me=account["id"], demo_ids=DEMO_IDS,
-                           money=MONEY_COLUMNS, pictures=PICTURE_COLUMNS)
+                           money=MONEY_COLUMNS, pictures=PICTURE_COLUMNS, yes_no=YES_NO_COLUMNS)
 
 
 @app.get("/list/<name>.csv")

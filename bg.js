@@ -36,6 +36,17 @@ if (window.matchMedia('(pointer: fine)').matches) {
     // (an embedded page, the PDF viewer).
     const NATIVE = 'input, textarea, select, option, .help-hint, iframe, object, embed';
 
+    // A <dialog> opened with showModal() sits in the browser's top layer,
+    // above everything on the page, the record included. So while one is
+    // open the record moves inside it, where it draws on top again (and
+    // still hovers and spins over the dialog's buttons); when it closes,
+    // the record goes back to the page.
+    const openModal = () => document.querySelector('dialog[open]:modal');
+    function placeRecord() {
+        const host = openModal() || document.body;
+        if (stylus.parentElement !== host) host.appendChild(stylus);
+    }
+
     const stylus = document.createElement('div');
     stylus.id = 'stylus';
     stylus.setAttribute('aria-hidden', 'true');
@@ -56,8 +67,18 @@ if (window.matchMedia('(pointer: fine)').matches) {
         // so the record sits exactly under the pointer
         stylus.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
         stylus.classList.toggle('is-hover', !!e.target.closest(INTERACTIVE));
+        placeRecord();
         useRecord(!e.target.closest(NATIVE));
     });
+
+    // A click that opened a dialog: move the record in straight away,
+    // without waiting for the mouse to move. (This runs after the button's
+    // own click handler, so the dialog is already open by now.)
+    window.addEventListener('click', placeRecord);
+
+    // A dialog closing (Esc, a button, or code) takes the record back out,
+    // or it would vanish with the dialog until the mouse moved
+    document.addEventListener('close', placeRecord, true);
 
     // Press in on mouse-down, and fire the ring outward
     window.addEventListener('pointerdown', () => {
